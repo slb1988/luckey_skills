@@ -17,6 +17,7 @@ description: 本机（VM-0-3-ubuntu / 81.68.211.31）Sub2API（LuckeyAPI）部�
 nginx (systemd, 监听 0.0.0.0:80/443)
    │  80 → 301 跳转 HTTPS;  443 → proxy_pass http://127.0.0.1:8700
    │  /memory-hub/ → proxy_pass http://10.77.77.6:9288/ (WG 内网, Vue SPA 子路径)
+   │  泛解析子域名（dawarich/kids/...）各有独立 sites-available 文件 → WG 内网后端，见下文「子域名反代」
    ▼
 sub2api 容器  (宿主机 8700 → 容器内 8080)
    ├── sub2api-postgres  (postgres:18-alpine, 5432, 仅内网)
@@ -66,6 +67,32 @@ sudo systemctl reload nginx          # 改配置后平滑重载
 - 反代带 WebSocket 升级头（`Upgrade` / `Connection: upgrade`），`proxy_buffering off`（适合流式/SSE）
 - ACME 校验放行 `/.well-known/acme-challenge/`
 - 子路径挂载 Vue SPA（`/memory-hub/` → `http://10.77.77.6:9288/`，含 sub_filter 配方与验证命令）：[vue-spa-subpath-proxy](references/vue-spa-subpath-proxy.md)
+
+## 子域名反代（luckeyhome.site 泛解析）
+
+**DNS 是泛解析**：`*.<sub>.luckeyhome.site` 新子域名无需加 DNS 记录，直接指向 81.68.211.31。
+
+文件布局：根域名配置在 `sites-available/default`；每个兄弟子域名独立文件，参考 `/etc/nginx/sites-available/dawarich` 模板（WebSocket 头 + 1GB body + 300s 超时）。
+
+| 子域名 | 后端（WireGuard `10.77.77.6` = 家里 NAS） | 配置文件 |
+|---|---|---|
+| `dawarich.luckeyhome.site` | `:3000` | `sites-available/dawarich` |
+| `kids.luckeyhome.site` | `:8088`（kid-learning-journey） | `sites-available/kids` |
+| `/memory-hub/`（根域子路径） | `:9288` | `sites-available/default` |
+
+新增子域名三步：
+
+```bash
+sudo cp /etc/nginx/sites-available/dawarich /etc/nginx/sites-available/<name>   # 改 server_name + proxy_pass 端口
+sudo ln -sf /etc/nginx/sites-available/<name> /etc/nginx/sites-enabled/<name>
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d <name>.luckeyhome.site --non-interactive --redirect   # 自动签证书 + 加 80→443 跳转
+```
+
+**排障两点**：
+
+- **NAS  nginx 按 Host 头路由**：直接 `curl http://10.77.77.6:<port>/` 会命中 NAS 默认 server，可能返回 502 而后端实际正常；判断后端要用带域名的 `curl https://<name>.luckeyhome.site/` 或加 `-H "Host: ..."`。
+- **certbot 首次可能报 secondary validation timeout**：LE 从多区域回源 80 端口，偶发超时，直接重跑同一命令即可成功。
 
 ## .env 关键项
 
