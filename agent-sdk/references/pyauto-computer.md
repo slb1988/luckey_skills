@@ -94,6 +94,8 @@ sudo ufw allow 9100/tcp comment "pyauto-computer agent"
 多网卡主机（eth0 + wg0 + docker bridges 等）：`pyauto-computer` 用「UDP connect 取
 路由源地址」自动探测 `public_url` 的 IP。如果机器同时有公网网卡和 WireGuard 隧道，
 探测结果可能是 wg0 地址（如 `10.77.77.1`）。平台必须能经此地址 TCP 连到 9100。
+**探测在进程启动时做一次并终身固化**，网络变化（wg0 后启、VPN 重编号）不会刷新——
+后果见下「僵尸 host」。
 
 ### 安装步骤
 
@@ -129,6 +131,27 @@ sudo ufw allow 9100/tcp comment "pyauto-computer agent"
   export 好。
 - 已知跨网段地址：auto-server 在 10.77.77.0/24 网段是 **10.77.77.4**（QNAP NAS 走此地址
   访问平台，:5000 平台 / :80 nginx 短链同源可用）。
+
+## 僵尸 host：本机活着但平台 offline
+
+`public_url` 启动时固化（见上）。若 host 启动时探测到的 IP 后来平台够不到（如 wg0
+未起时探测到 LAN 网卡 qvs0 192.168.50.2，平台改走 10.77.77.x VPN），平台回抓 card
+超时 → `register rejected: agent unreachable` 指数退避循环：agent 拿不到 token 永不
+再心跳，平台显示 offline；但本机端口照听、agent-card 经 127.0.0.1 可查——「僵尸」。
+0.4.4 循环拉起的重复 host 与老 host 写同一个 host.log，日志里新旧进程输出交织。
+
+**权威健康判据**（本机端口监听/curl card 都不算数，会把僵尸误判为健康）——host.log
+里同时满足：
+
+1. 平台 IP 回抓 `GET /.well-known/agent-card.json → 200`；
+2. `registered: agent_id=N`；
+3. 此后不再出现 `register rejected`。
+
+**恢复**（QNAP 实测 2026-11）：crontab 每分钟幂等拉起 supervisor，因此只需杀进程——
+先杀 supervisor（防立刻重拉撞端口）再杀 host，等下一分钟 cron 干净拉起。验证三件套：
+`host.pid` 存在且与 host 进程 PID 一致、card 通告的 URL 是平台可达 IP、log 出现
+`registered: agent_id=`。QNAP 注意：`/etc/config/crontab` 条目以 admin 运行，普通用户
+（slb1988）kill 这些进程会 `Operation not permitted`，需 admin 身份。
 
 ## 状态文件位置
 

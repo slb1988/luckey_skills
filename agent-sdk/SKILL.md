@@ -169,6 +169,14 @@ pypiserver 宿主 `192.168.2.13`（包存储 `/home/dev/pypi-server/packages/`�
 </memory>
 
 <memory category="troubleshooting">
+「本机端口在听、agent-card 经 127.0.0.1 可查」≠ 平台 online：host 的 `public_url` 在进程
+启动时探测并终身固化，wg0 后启/VPN 重编号后平台回抓超时 → `register rejected` 循环 →
+僵尸（平台 offline，本机看似健康）。权威判据只看 host.log：平台 IP 回抓 card 200 +
+`registered: agent_id=`。恢复与验证步骤见 [pyauto-computer](references/pyauto-computer.md)
+「僵尸 host」。
+</memory>
+
+<memory category="troubleshooting">
 「本机偶偶有黑框/控制台窗口一闪而过」可直接排除 agent 链路：pyauto-computer 的 supervisor 与
 host agent 全部是 `pythonw.exe` 无窗口进程，其拉起的子进程统一带 `CREATE_NO_WINDOW`/
 `DETACHED_PROCESS`，Windows 上不可能产生可见控制台窗口——转查本机计划任务等带控制台的
