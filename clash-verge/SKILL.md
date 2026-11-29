@@ -58,6 +58,10 @@ CONNECT 隧道返回 200 之后 TLS 握手挂起、直到超时（curl 输出 `0
 | 两者都 000 超时 | 节点 IP 被封，换节点 |
 | cloudflare.com 也超时 | 节点到 Cloudflare 整体不通，换节点或换线路 |
 
+<memory category="troubleshooting">
+机场迁移入口域名 + 核心缓存旧 IP → 整组节点暴毙（2026-11-29 实测：IPLC.APP 机场把 cn15 入口从百度云 106.13.253.123 迁到 23.161.156.111，核心仍拨旧 IP，旧机已回收全端口 RST，OpenAI 分组全灭；与路由器/家宽无关）。特征：`dial tcp <IP>:<port>: connect: connection refused` 中 dial 的是**节点入口**不是目标网站；同入口域名的节点同时全灭（机场百来个节点共用 cn02/05/06/10/15/16/17/18 等少数入口域名），换同域名节点无效、换其他入口域名节点可绕开；RST 耗时是远端 RTT 量级（44ms+）而非 LAN 的 ~3ms，可据此排除路由器拦截。判根因三招：① 绑物理网卡直连旧 IP（python `setsockopt(IPPROTO_IP, 25, if_nametoindex('en0'))` 即 IP_BOUND_IF），全端口 RST=旧机已回收；② 取真实解析必须绕 TUN——TUN 下 dig 被 fake-ip 拦截返回 198.18.x.x 不可信，要绑 en0 直问 223.5.5.5 或手机 4G 查；③ 新 IP:port 家宽直连能通=家宽/路由器无罪。处置：重启核心强制重新解析（重开 Verge UI 或 socket `POST /restart`——核心常驻、DNS 缓存在进程里，`PUT /configs` 热重载不清）。预防：重要分组（如 OpenAI）首选固定自有 VPS 节点（直连 IP 不依赖机场域名解析），机场节点仅备份。关联坑：TUN gVisor 栈下经 TUN 的 `nc -vz`「成功」是本地协议栈即应答的假成功，不证明远端可达（与端口扫描假通同理）。
+</memory>
+
 ## 「网速慢」先别动 Clash：分层定位 + 跨网拥塞
 
 <memory category="troubleshooting">
