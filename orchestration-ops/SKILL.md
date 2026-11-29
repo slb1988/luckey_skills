@@ -1,6 +1,6 @@
 ---
 name: orchestration-ops
-description: "编排纪律与 orca-coordinator 外挂（dispatch/wait/ack/settle/usage + 每次编排成本账单）。当协调 Orca worker、处理 ws: 任务派发、监督 DAG、收尾 dispatch、或需要某次编排的 token/成本账单时使用。命令语法一律以 `orca skills get orchestration` 和 `orca COMMAND --help` 实时输出为准（每个 Orca 版本首次使用时重读一次），本 skill 只装增量纪律。"
+description: "用户明确要求「用 Orca 编排」「通过 Orca 派发到目标目录执行」，或需要协调 Orca worker、监督 DAG、收尾派发、核算编排 token 与成本时使用。即使主营任务是用其他工具分析、开发或优化，指定 Orca 为执行方式就与业务技能并选。本技能补充 orca-coordinator 的 dispatch/wait/ack/settle/usage 纪律；命令语法以 `orca skills get orchestration` 和 `orca COMMAND --help` 为准。仅有 ws: 工作区名不触发。"
 ---
 
 # Orchestration Ops（overlay，不克隆官方指南）
