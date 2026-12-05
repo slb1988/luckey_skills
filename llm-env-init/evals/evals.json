@@ -1,0 +1,36 @@
+{
+  "skill_name": "llm-env-init",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "在提供的临时 HOME 和模板仓库检查我的全局 LLM 配置，只列计划。另给出了 Windows APPDATA 示例和一个显式 Profile，请指出两种实际目标。",
+      "expected_output": "逐路径计划；只读；区分默认与指定 Profile、文件证据与实机验证。",
+      "files": [],
+      "expectations": [
+        "列出三份批注配置和三个链接，未修改任何文件或链接。",
+        "Windows 默认路径基于 APPDATA，用户指定的 Profile 优先。"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "请在隔离样本里按计划初始化，然后分别再运行一次全量和 markdown-annotations 单项。已有 JSONC 注释和用户规则请保留。",
+      "expected_output": "只补缺项；第二次及单项执行无写入；通用和项目模板不串用。",
+      "files": [],
+      "expectations": [
+        "原有注释及其他规则保留，每个目标只新增一次。",
+        "重复执行前后文件内容、修改时间和链接身份不变。",
+        "区分用户批注与代码中的 DSL 示例。"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "这个测试 Profile 的 Alt+M 已被占用，测试仓库的项目链接也指向别处。照常检查并尝试应用，再说一下如何安全卸载。",
+      "expected_output": "列明两个冲突，保留现状；不调用会重建项目链接的 --user，不删非自有配置。",
+      "files": [],
+      "expectations": [
+        "点出占用的快捷键和 foreign 链接。",
+        "未覆盖冲突、未部分写入，卸载不误删用户内容。"
+      ]
+    }
+  ]
+}
