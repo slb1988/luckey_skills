@@ -35,3 +35,4 @@ memory-review/.local/
 memory-review/.local_runs/
 memory-review/decisions_*.json
 memory-review/review_rescan.json
+/clash-verge/assets/config-backup
