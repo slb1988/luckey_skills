@@ -77,6 +77,9 @@ class PiExtensionE2ETest(unittest.TestCase):
             "FAKE_SEARCH_MODE",
             "SEARCH_DIAGNOSTICS",
             "PREWARM_BOOTSTRAP",
+            "EXPERIENCE_CARD",
+            "FAKE_EXPERIENCE_SECTION",
+            "FAKE_EXPERIENCE_MODE",
         ):
             env.pop(key, None)
         env["MEMORY_HOOK_PI_CAPTURE_DELAY_MS"] = "300"
@@ -224,9 +227,17 @@ class PiExtensionE2ETest(unittest.TestCase):
             summary = self.run_driver(Path(directory), {"SEARCH_DIAGNOSTICS": "1"})
             self.assertEqual(summary["mode"], "search-diagnostics")
 
-    def test_pi_template_is_v41(self):
+    def test_pi_template_is_v42(self):
         template = PI_TEMPLATE.read_text(encoding="utf-8")
-        self.assertIn('const EXTENSION_VERSION = "41";', template)
+        self.assertIn('const EXTENSION_VERSION = "42";', template)
+
+    def test_experience_index_injected_and_memory_experience_tool(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary = self.run_driver(
+                Path(directory), {"EXPERIENCE_CARD": "1", "FAKE_EXPERIENCE_SECTION": "1"}
+            )
+            self.assertTrue(summary["ok"])
+            self.assertEqual(summary["mode"], "experience-card")
 
     def test_input_prewarm_adopted_and_respawn_on_prompt_rewrite(self):
         with tempfile.TemporaryDirectory() as directory:

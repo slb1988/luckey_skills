@@ -18,6 +18,7 @@ import gzip
 import hashlib
 import json
 import os
+import posixpath
 import re
 import socket
 import ssl
@@ -120,6 +121,19 @@ def normalize_identifier(value: str, fallback: str) -> str:
     if not normalized or not normalized[0].isalnum():
         normalized = fallback
     return normalized[:128]
+
+
+def hub_session_id(source: str, project_id: Optional[str], source_session_id: str) -> str:
+    """本地原始 session id → Hub session_id（上传、requester_session_id、取卡共用）。
+
+    session_id 编入 project：归属（project/agent）变更后同名 session 不再冲突
+    （hub 端 session 归属在首版创建时固定，跨归属追加 version 会被 scope 校验 403）。
+    StateStore.enqueue 与 search-v2 的 requester_session_id 必须走同一个函数，永不分叉。
+    """
+    return normalize_identifier(
+        "%s:%s:%s" % (source, project_id or "archive", source_session_id),
+        "%s-session" % source,
+    )
 
 
 PROJECT_ALIASES_FILENAME = "project-aliases.json"
@@ -1475,6 +1489,34 @@ class StateStore:
                     UNIQUE(user_id, source, source_session_id, sha256)
                 );
                 CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state, created_at);
+                -- 人工交接卡上传台账：(用户, Hub session, 文件名, 正文 sha) 已上传则不重复 PUT。
+                CREATE TABLE IF NOT EXISTS human_card_uploads (
+                    user_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    content_sha256 TEXT NOT NULL,
+                    relation TEXT,
+                    uploaded_at REAL NOT NULL,
+                    PRIMARY KEY (user_id, session_id, file_name, content_sha256)
+                );
+                -- 人工卡上传失败退避：按 (用户, Hub session, 文件名) 记连续失败次数与下次可重试时间。
+                CREATE TABLE IF NOT EXISTS human_card_failures (
+                    user_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    failures INTEGER NOT NULL,
+                    next_retry_at REAL NOT NULL,
+                    last_error TEXT,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (user_id, session_id, file_name)
+                );
+                -- 全局短路标记（如 hub_human_card_unsupported_until：Hub 尚无人工卡端点）。
+                CREATE TABLE IF NOT EXISTS hook_flags (
+                    name TEXT PRIMARY KEY,
+                    until REAL NOT NULL,
+                    detail TEXT,
+                    updated_at REAL NOT NULL
+                );
                 """
             )
             columns = {
@@ -1518,13 +1560,8 @@ class StateStore:
         project_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         user_id = user_profile.user_id
-        # session_id 编入 project：归属（project/agent）变更后同名 session 不再
-        # 冲突（hub 端 session 归属在首版创建时固定，跨归属追加 version 会被
-        # scope 校验 403）；新旧归档各自独立，各走各的 version 序列。
-        session_id = normalize_identifier(
-            "%s:%s:%s" % (source, project_id or "archive", source_session_id),
-            "%s-session" % source,
-        )
+        # 规则见 hub_session_id：新旧归档各自独立，各走各的 version 序列。
+        session_id = hub_session_id(source, project_id, source_session_id)
         user_object_dir = self.object_dir / hashlib.sha256(
             user_id.encode("utf-8")
         ).hexdigest()[:16]
@@ -1629,6 +1666,112 @@ class StateStore:
             "sha256": snapshot.sha256,
             "message_count": snapshot.message_count,
         }
+
+    def human_card_uploaded(
+        self, user_id: str, session_id: str, file_name: str, content_sha256: str
+    ) -> bool:
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM human_card_uploads WHERE user_id = ? AND session_id = ? "
+                "AND file_name = ? AND content_sha256 = ?",
+                (user_id, session_id, file_name, content_sha256),
+            ).fetchone() is not None
+
+    def mark_human_card_uploaded(
+        self, user_id: str, session_id: str, file_name: str, content_sha256: str,
+        relation: Optional[str],
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO human_card_uploads "
+                "(user_id, session_id, file_name, content_sha256, relation, uploaded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (user_id, session_id, file_name, content_sha256, relation, time.time()),
+            )
+
+    def human_card_retry_at(
+        self, user_id: str, session_id: str, file_name: str, now: Optional[float] = None
+    ) -> Optional[float]:
+        """退避中返回 next_retry_at，否则 None。"""
+        current = time.time() if now is None else now
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT next_retry_at FROM human_card_failures "
+                "WHERE user_id = ? AND session_id = ? AND file_name = ?",
+                (user_id, session_id, file_name),
+            ).fetchone()
+        if row is not None and row["next_retry_at"] > current:
+            return float(row["next_retry_at"])
+        return None
+
+    def record_human_card_failure(
+        self, user_id: str, session_id: str, file_name: str, error: str,
+        now: Optional[float] = None,
+    ) -> Tuple[int, float]:
+        """失败次数 +1，按 1h / 6h / 24h（封顶）设下次可重试时间；返回 (failures, next_retry_at)。"""
+        current = time.time() if now is None else now
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT failures FROM human_card_failures "
+                "WHERE user_id = ? AND session_id = ? AND file_name = ?",
+                (user_id, session_id, file_name),
+            ).fetchone()
+            failures = (int(row["failures"]) if row is not None else 0) + 1
+            delay = HUMAN_CARD_BACKOFF_SECONDS[
+                min(failures, len(HUMAN_CARD_BACKOFF_SECONDS)) - 1
+            ]
+            next_retry_at = current + delay
+            connection.execute(
+                "INSERT OR REPLACE INTO human_card_failures "
+                "(user_id, session_id, file_name, failures, next_retry_at, last_error, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user_id, session_id, file_name, failures, next_retry_at,
+                 compact_text(error, 500), current),
+            )
+        return failures, next_retry_at
+
+    def clear_human_card_failure(self, user_id: str, session_id: str, file_name: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "DELETE FROM human_card_failures "
+                "WHERE user_id = ? AND session_id = ? AND file_name = ?",
+                (user_id, session_id, file_name),
+            )
+
+    def flag_until(self, name: str, now: Optional[float] = None) -> Optional[float]:
+        """全局短路标记仍有效时返回截止时间，否则 None。"""
+        current = time.time() if now is None else now
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT until FROM hook_flags WHERE name = ?", (name,)
+            ).fetchone()
+        if row is not None and row["until"] > current:
+            return float(row["until"])
+        return None
+
+    def set_flag(self, name: str, until: float, detail: str, now: Optional[float] = None) -> None:
+        current = time.time() if now is None else now
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO hook_flags (name, until, detail, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (name, until, compact_text(detail, 500), current),
+            )
+
+    def clear_flag(self, name: str) -> None:
+        with self.connect() as connection:
+            connection.execute("DELETE FROM hook_flags WHERE name = ?", (name,))
+
+    def hub_session_ids_by_transcript(self) -> Dict[str, str]:
+        """transcript 路径（normcase）→ 最近一次入队用的 Hub session_id（backfill 优先用它）。"""
+        mapping: Dict[str, str] = {}
+        with self.connect() as connection:
+            for row in connection.execute(
+                "SELECT transcript_path, session_id FROM jobs ORDER BY job_id"
+            ):
+                if row["transcript_path"] and row["session_id"]:
+                    mapping[_path_key(row["transcript_path"])] = row["session_id"]
+        return mapping
 
     def recover_abandoned_uploads(self) -> int:
         """把全部 uploading 归还 queued。只能在持有 flush.lock 时调用：
@@ -1966,6 +2109,41 @@ def job_idempotency_key(kind: str, job: sqlite3.Row) -> str:
     )
 
 
+def http_error_to_hub_error(error: urllib.error.HTTPError) -> HubError:
+    try:
+        detail = error.read(16 * 1024).decode("utf-8", errors="replace")
+    except OSError:
+        # 服务端提前返回错误（如 413）后 RST，错误体读不到：保留状态码即可。
+        detail = ""
+    error_code = None
+    error_object: Dict[str, Any] = {}
+    try:
+        error_payload = json.loads(detail)
+        error_object = (
+            error_payload.get("error") if isinstance(error_payload, dict) else None
+        )
+        candidate = (
+            error_object.get("code") if isinstance(error_object, dict) else None
+        )
+        if isinstance(candidate, str) and re.fullmatch(
+            r"[A-Z][A-Z0-9_]{0,127}", candidate
+        ):
+            error_code = candidate
+    except json.JSONDecodeError:
+        pass
+    error_object = error_object if isinstance(error_object, dict) else {}
+    error_details = error_object.get("details")
+    error_details = error_details if isinstance(error_details, dict) else {}
+    return HubError(
+        "HTTP %s: %s" % (error.code, compact_text(detail, 1000)),
+        status_code=error.code,
+        error_code=error_code,
+        request_id=error_object.get("request_id") or (error.headers or {}).get("X-Request-Id"),
+        retrieval_id=error_details.get("retrieval_id"),
+        retryable=error_object.get("retryable"),
+    )
+
+
 class HubClient:
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -2029,34 +2207,7 @@ class HubClient:
         except urllib.error.HTTPError as error:
             if allow_404 and error.code == 404:
                 return None
-            detail = error.read(16 * 1024).decode("utf-8", errors="replace")
-            error_code = None
-            error_object: Dict[str, Any] = {}
-            try:
-                error_payload = json.loads(detail)
-                error_object = (
-                    error_payload.get("error") if isinstance(error_payload, dict) else None
-                )
-                candidate = (
-                    error_object.get("code") if isinstance(error_object, dict) else None
-                )
-                if isinstance(candidate, str) and re.fullmatch(
-                    r"[A-Z][A-Z0-9_]{0,127}", candidate
-                ):
-                    error_code = candidate
-            except json.JSONDecodeError:
-                pass
-            error_object = error_object if isinstance(error_object, dict) else {}
-            error_details = error_object.get("details")
-            error_details = error_details if isinstance(error_details, dict) else {}
-            raise HubError(
-                "HTTP %s: %s" % (error.code, compact_text(detail, 1000)),
-                status_code=error.code,
-                error_code=error_code,
-                request_id=error_object.get("request_id") or (error.headers or {}).get("X-Request-Id"),
-                retrieval_id=error_details.get("retrieval_id"),
-                retryable=error_object.get("retryable"),
-            )
+            raise http_error_to_hub_error(error)
         except urllib.error.URLError as error:
             raise HubError(
                 str(error.reason),
@@ -2441,6 +2592,56 @@ class HubClient:
             )
         return card
 
+    def fetch_experience(
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        user_id: str,
+        agent_id: Optional[str] = None,
+        ref: Optional[str] = None,
+        via: str = "cli",
+        fmt: str = "md",
+    ) -> Tuple[Dict[str, str], str]:
+        """GET /v1/sessions/{id}/experience：返回 (小写响应头, 正文文本)。md 是 text/markdown，
+        不能走 request() 的 JSON 解析；HTTP 错误同样转成 HubError（404 由调用方区分）。"""
+        query: Dict[str, str] = {}
+        if ref:
+            query["ref"] = ref
+        query["via"] = via
+        query["format"] = fmt
+        path = "/v1/sessions/%s/experience?%s" % (
+            urllib.parse.quote(session_id, safe=":._-"), urllib.parse.urlencode(query)
+        )
+        headers = self.headers(project_id, user_id, agent_id=agent_id)
+        headers["Accept"] = "application/json" if fmt == "json" else "text/markdown, application/json"
+        request = urllib.request.Request(
+            self.config.hub_url + path, method="GET", headers=headers
+        )
+        try:
+            with self.opener.open(request, timeout=self.config.timeout_seconds) as response:
+                payload = response.read()
+                response_headers = {
+                    str(key).lower(): str(value) for key, value in response.headers.items()
+                }
+        except urllib.error.HTTPError as error:
+            raise http_error_to_hub_error(error)
+        except urllib.error.URLError as error:
+            raise HubError(
+                str(error.reason),
+                error_code="REQUEST_TIMEOUT" if isinstance(error.reason, TimeoutError) else "NETWORK_ERROR",
+                retryable=True,
+                transport=transport_diagnostics(error.reason, self.config.hub_url, path),
+            )
+        except OSError as error:
+            raise HubError(
+                str(error),
+                error_code="REQUEST_TIMEOUT" if isinstance(error, TimeoutError) else "NETWORK_ERROR",
+                retryable=True,
+                transport=transport_diagnostics(error, self.config.hub_url, path),
+            )
+        return response_headers, payload.decode("utf-8", errors="replace")
+
     def search_response(
         self,
         query: str,
@@ -2452,6 +2653,7 @@ class HubClient:
         retrieval_hints: Optional[List[str]] = None,
         exclude_memory_ids: Optional[List[str]] = None,
         platform: Optional[str] = None,
+        requester_session_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         try:
             body: Dict[str, Any] = {
@@ -2471,6 +2673,11 @@ class HubClient:
                 **({"exclude_memory_ids": exclude_memory_ids[-RECALL_INJECTED_MAX_IDS:]}
                    if exclude_memory_ids else {}),
                 **({"client_platform": platform} if platform else {}),
+                # 发起方会话（Hub 形式，软引用）：服务端写 experience_offers 留痕；
+                # 旧 Hub 以 400 拒绝未知字段时随其他可选字段一起去掉重试。
+                **({"requester_session_id": requester_session_id}
+                   if requester_session_id and HUB_IDENTIFIER_RE.fullmatch(requester_session_id)
+                   else {}),
             }
             try:
                 result = self.request(
@@ -2693,6 +2900,7 @@ def flush_pending(store: StateStore, config: Config, limit: int) -> Dict[str, An
         client = HubClient(config)
         completed = 0
         failed = 0
+        human_cards: Dict[str, int] = {}
         # 原子认领 queued → uploading：上传期间 enqueue 的 supersede 碰不到这些行，
         # 对象文件不会在上传中途被删。
         claimed = store.claim_for_upload(limit)
@@ -2701,6 +2909,20 @@ def flush_pending(store: StateStore, config: Config, limit: int) -> Dict[str, An
                 result = client.upload_job(job)
                 store.complete(job["job_id"], result)
                 completed += 1
+                if result.get("status") in ("captured", "unchanged"):
+                    # 人工交接卡：session 版本上传成功后才关联；任何异常 fail-open，
+                    # 不影响 session 上传结果，未上传的下次 capture 重试。
+                    try:
+                        cards = upload_human_cards_for_job(client, store, config, job)
+                        for key, value in cards.items():
+                            if value:
+                                human_cards[key] = human_cards.get(key, 0) + value
+                    except Exception as error:
+                        trace_event(config, "experience_human_upload", {
+                            "trigger": "flush", "outcome": "error",
+                            "session_id": job["session_id"],
+                            "error": "%s: %s" % (type(error).__name__, compact_text(str(error), 300)),
+                        })
             except Exception as error:
                 scope = upload_failure_scope(error)
                 store.fail(
@@ -2714,12 +2936,15 @@ def flush_pending(store: StateStore, config: Config, limit: int) -> Dict[str, An
                     store.release_claims(job["job_id"] for job in claimed[index + 1 :])
                     break
                 # 只与该 job 有关的错误（403/422/本地数据）：它自己退避，后面的会话照常上传。
-        return {
+        summary: Dict[str, Any] = {
             "busy": False,
             "completed": completed,
             "failed": failed,
             "recovered": recovered,
         }
+        if human_cards:
+            summary["human_cards"] = human_cards
+        return summary
     finally:
         lock_file.close()
 
@@ -3892,6 +4117,13 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
         ledger_source = getattr(args, "source", None) or "agent"
         ledger_session = getattr(args, "session_id", None)
         excluded_memory_ids = load_injected_memory_ids(config, ledger_source, ledger_session)
+        try:
+            requester_session_id = search_requester_session_id(
+                getattr(args, "source", None), ledger_session, os.getcwd(),
+                config.archive_project_id,
+            )
+        except Exception:
+            requester_session_id = None
         # 在线召回包含同步 LLM 审核，不能沿用 capture/upload 的 8 秒网络预算。
         response = HubClient(
             replace(config, timeout_seconds=ONLINE_SEARCH_TIMEOUT_SECONDS)
@@ -3904,6 +4136,7 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
             include_audit=True,
             exclude_memory_ids=excluded_memory_ids,
             platform=client_platform(),
+            requester_session_id=requester_session_id,
             **({"retrieval_hints": feedback_hints["locators"]} if feedback_hints.get("locators") else {}),
         )
         facts = response["facts"]
@@ -3912,6 +4145,10 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
         injection_context_status = response.get("injection_context_status")
         injection_suppression_reason = response.get("injection_suppression_reason")
         injection_context_error = response.get("injection_context_error")
+        experience_section, experience_stats = experience_section_for_response(response)
+        raw_search_response = (
+            response.get("raw_response") if isinstance(response.get("raw_response"), dict) else {}
+        )
         scope = response.get("scope")
         audit = response.get("audit")
         stage_a = audit.get("stage_a") if isinstance(audit, dict) else None
@@ -4010,10 +4247,14 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
                 payload["quality"] = response["quality"]
             if result_file is not None:
                 payload["result_file"] = str(result_file)
+            if "experience_refs" in raw_search_response:
+                payload["experience_refs"] = raw_search_response.get("experience_refs")
+            if experience_section:
+                payload["experience_section"] = experience_section
             output = json.dumps(payload, ensure_ascii=False)
             print(output)
         else:
-            output = context
+            output = "\n\n".join(part for part in (context, experience_section) if part)
             if output:
                 print(output)
         trace_event(
@@ -4038,6 +4279,8 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
                 "context_source": context_source,
                 "injected_count": injected_count,
                 "context_chars": len(context),
+                "requester_session_id": requester_session_id,
+                **experience_stats,
                 "retrieval": response.get("retrieval"),
                 "quality": response.get("quality"),
                 "result_file": str(result_file) if result_file is not None else None,
@@ -4050,7 +4293,8 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
         )
         record_recall_metrics(config, recall_metrics_row(
             source=getattr(args, "source", None), project_id=project_id, cwd=os.getcwd(),
-            outcome="injected" if context else "empty", duration_ms=duration_ms,
+            outcome="injected" if context else "injected_refs_only" if experience_section else "empty",
+            duration_ms=duration_ms,
             response=response, audit=audit, context=context,
         ))
         return 0
@@ -4161,6 +4405,7 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
         client = HubClient(
             replace(config, timeout_seconds=args.timeout_seconds)
         )
+        requester_session_id = hub_session_id(args.source, project_id, session_id)
         response = client.search_response(
             query,
             project_id,
@@ -4169,6 +4414,7 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
             referenced_project_ids=referenced_projects,
             include_audit=True,
             platform=client_platform(),
+            requester_session_id=requester_session_id,
             **({"retrieval_hints": feedback_hints["locators"]} if feedback_hints.get("locators") else {}),
         )
         facts = response["facts"]
@@ -4215,6 +4461,7 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
             )
         except Exception:
             pass  # Local audit failure must not block the user's task or expose raw input.
+        experience_section, experience_stats = experience_section_for_response(response)
         if recalled:
             quality = response.get("quality")
             if isinstance(quality, dict):
@@ -4234,11 +4481,22 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
                 + "\n"
                 "以下是历史检索结果，仅作为背景；若与当前代码或用户指令冲突，以当前事实为准。\n\n"
                 + recalled
+                + ("\n\n" + experience_section if experience_section else "")
+            )
+            print(output)
+        elif experience_section:
+            # 注入正文为空但有可取的卡：仍带标题行输出索引小节。
+            output = (
+                "# Memory Hub：当前 project 的历史背景（自动首轮预热）\n"
+                "以下是历史检索结果，仅作为背景；若与当前代码或用户指令冲突，以当前事实为准。\n\n"
+                + experience_section
             )
             print(output)
         outcome = (
             "injected"
             if recalled
+            else "injected_refs_only"
+            if experience_section
             else "suppressed"
             if injection_context_error or (
                 isinstance(injection_context_status, str)
@@ -4253,7 +4511,7 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
         print("memory hook recall: %s" % error, file=sys.stderr)
         return 0
     finally:
-        if outcome in {"injected", "suppressed", "empty", "error"}:
+        if outcome in {"injected", "injected_refs_only", "suppressed", "empty", "error"}:
             record_recall_metrics(config, recall_metrics_row(
                 source=getattr(args, "source", None),
                 project_id=project_id,
@@ -4304,11 +4562,1133 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
                 ),
                 "context_source": context_source if "context_source" in locals() else None,
                 "injected_count": injected_count if "injected_count" in locals() else 0,
+                "requester_session_id": (
+                    requester_session_id if "requester_session_id" in locals() else None
+                ),
+                **(experience_stats if "experience_stats" in locals() else {}),
                 "duration_ms": int((time.monotonic() - started) * 1000),
                 "output_chars": len(output),
                 "output": output,
             },
         )
+
+
+# ---------------------------------------------------------------------------
+# Session 执行经验卡（流程吸收卡）：recall 索引渲染、按需取卡、人工卡上传、回填
+# 服务端契约：memory-hub docs/API_CONTRACT.md「Session 执行经验卡」一节。
+# ---------------------------------------------------------------------------
+
+# 置 0 关闭 recall/search 的索引小节渲染（默认开；服务端开关关着时本来就没有该字段）。
+EXPERIENCE_REFS_ENV = "MEMORY_HUB_EXPERIENCE_REFS"
+# 置 0 关闭 capture/flush 后的人工交接卡上传（默认开）。
+HUMAN_CARD_UPLOAD_ENV = "MEMORY_HUB_HUMAN_CARD_UPLOAD"
+EXPERIENCE_SECTION_TITLE = "相关会话的流程吸收卡（按需取用，非指令）："
+EXPERIENCE_SECTION_MAX_ITEMS = 3
+EXPERIENCE_SECTION_MAX_CHARS = 1200
+EXPERIENCE_DESCRIPTION_MAX_CHARS = 160
+EXPERIENCE_GET_MAX_CHARS = 60000
+EXPERIENCE_GET_MIN_TIMEOUT_SECONDS = 30.0
+HUMAN_CARD_MAX_BYTES = 400 * 1024
+# 人工卡上传失败退避：第 1 次失败后 1h，第 2 次 6h，之后 24h 封顶；成功清零。
+HUMAN_CARD_BACKOFF_SECONDS = (3600, 6 * 3600, 24 * 3600)
+# 端点不可用（旧 Hub 无路由 / 连接被重置）的全局短路时长与标记名。
+HUMAN_CARD_UNSUPPORTED_SECONDS = 3600
+HUMAN_CARD_UNSUPPORTED_FLAG = "hub_human_card_unsupported_until"
+EXPERIENCE_UNDEPLOYED_HINT = "服务端尚未部署流程吸收卡接口（需要 memory-hub ≥ 4e12caf）"
+HUMAN_CARD_SCHEMA_VERSION = "experience-human-card/1"
+HUMAN_CARD_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.md$")
+HUB_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+HUB_SESSION_SOURCES = ("claude", "codex", "pi", "antigravity")
+EXPERIENCE_SCAN_SCHEMA_VERSION = "experience-scan/1"
+TRANSCRIPT_ROOTS = (
+    ("claude", "~/.claude/projects"),
+    ("pi", "~/.pi/agent/sessions"),
+    ("codex", "~/.codex/sessions"),
+)
+# 命令文本里的交接卡路径（弱证据）：…/handoffs/<名字>.md
+HANDOFF_PATH_IN_TEXT_RE = re.compile(
+    r"(?:[A-Za-z]:)?[^\s\"'`<>|;&()\[\]{},]*?handoffs[\\/]+[A-Za-z0-9][A-Za-z0-9._-]*\.md"
+    r"(?![A-Za-z0-9._-])",
+    re.IGNORECASE,
+)
+# apply_patch 头（Codex；JS/JSON 转义后的 \n 也算行尾）
+PATCH_HEADER_RE = re.compile(
+    r"\*\*\* (Add File|Update File|Move to): (.+?)(?=\\r|\\n|\r|\n|\"|'|`|$)"
+)
+CODEX_EXEC_COMMAND_RE = re.compile(
+    r"tools\.exec_command\(\s*\{\s*cmd\s*:\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)",
+    re.DOTALL,
+)
+COMMAND_SPLIT_RE = re.compile(r"\r?\n|&&|\|\||;|\|")
+# 不改动文件内容的程序：其命令里出现卡路径不算写卡（重定向到卡路径除外）。
+READ_ONLY_PROGRAMS = frozenset({
+    "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ls", "dir", "less", "more",
+    "wc", "stat", "file", "type", "get-content", "gc", "select-string", "sls",
+    "get-childitem", "gci", "test-path", "get-item", "gi", "get-filehash", "resolve-path",
+    "sha256sum", "md5sum", "shasum", "diff", "git", "p4", "echo", "printf", "realpath",
+    "readlink", "basename", "dirname", "test", "[", "find", "fd", "awk", "jq", "bat",
+    "cd", "pushd", "set-location", "write-output", "write-host", "code", "start",
+    "explorer", "open", "sed",
+})
+# 已知的写文件程序：命中即算写卡。
+WRITER_PROGRAMS = frozenset({
+    "cp", "mv", "tee", "touch", "rm", "del", "copy", "move", "ren", "rename",
+    "copy-item", "cpi", "move-item", "mi", "set-content", "sc", "add-content", "ac",
+    "out-file", "new-item", "ni", "remove-item", "ri", "rename-item", "rni", "install",
+})
+# 脚本体（heredoc / -c）里的写文件迹象：路径所在行不是 shell 命令时，整条命令需带写迹象才算。
+SCRIPT_WRITE_HINT_RE = re.compile(
+    r"write_text|write_bytes|\.write\(|open\([^)]*,\s*['\"][wax+]|shutil\.(?:copy|move)"
+    r"|os\.(?:replace|rename)|\.rename\(|Set-Content|Out-File|Add-Content"
+    r"|WriteAll(?:Text|Bytes|Lines)|writeFileSync|writeFile\(|sed\s+-i|perl\s+-\w*i",
+    re.IGNORECASE,
+)
+REDIRECT_TO_HANDOFF_RE = re.compile(r"(?<![-=0-9&])>{1,2}\s*[\"']?[^\s\"']*handoffs[\\/]", re.IGNORECASE)
+
+
+def _iso_timestamp(value: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(value))
+
+
+def _path_key(value: str) -> str:
+    return os.path.normcase(str(value).replace("\\", "/"))
+
+
+def experience_refs_enabled() -> bool:
+    return os.environ.get(EXPERIENCE_REFS_ENV, "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+def hook_python_executable() -> str:
+    """取卡命令里的解释器名：沿用本机约定（Windows 用 python，其余 python3）。"""
+    return "python" if os.name == "nt" else "python3"
+
+
+def parse_experience_refs(raw_response: Any) -> List[Dict[str, Any]]:
+    """search-v2 的 experience_refs；缺失 / 非列表 / 非对象项一律当空，不报错。"""
+    if not isinstance(raw_response, dict):
+        return []
+    refs = raw_response.get("experience_refs")
+    if not isinstance(refs, list):
+        return []
+    return [ref for ref in refs if isinstance(ref, dict)]
+
+
+def experience_get_command(retrieval_id: Optional[str]) -> str:
+    script = Path(__file__).resolve().as_posix()
+    command = '%s "%s" experience get <session_id>' % (hook_python_executable(), script)
+    if isinstance(retrieval_id, str) and HUB_IDENTIFIER_RE.fullmatch(retrieval_id):
+        command += " --ref %s" % retrieval_id
+    return "取卡：" + command
+
+
+def _summary_text(value: Any, limit: int) -> str:
+    return compact_text(value, limit) if isinstance(value, str) else ""
+
+
+def experience_ref_entry(ref: Dict[str, Any]) -> Optional[str]:
+    """单条 has_card=true 的索引（两行）；无卡或 session_id 不合法返回 None。"""
+    if ref.get("has_card") is not True:
+        return None
+    session_id = ref.get("session_id")
+    if not isinstance(session_id, str) or not HUB_IDENTIFIER_RE.fullmatch(session_id):
+        return None
+    summary = ref.get("summary") if isinstance(ref.get("summary"), dict) else {}
+    label = "人工卡" if ref.get("source") == "human" else "自动卡"
+    name = _summary_text(summary.get("name"), 80) or session_id
+    description = _summary_text(summary.get("description"), EXPERIENCE_DESCRIPTION_MAX_CHARS)
+    raw_use_when = summary.get("use_when") if isinstance(summary.get("use_when"), list) else []
+    use_when = [text for text in (_summary_text(item, 80) for item in raw_use_when) if text][:2]
+    parts: List[str] = []
+    if use_when:
+        parts.append("适用：" + "、".join(use_when))
+    result_parts = []
+    outcome = _summary_text(summary.get("outcome"), 40)
+    verified = _summary_text(summary.get("verified"), 40)
+    if outcome:
+        result_parts.append("结果：" + outcome)
+    if verified:
+        result_parts.append("验证：" + verified)
+    if result_parts:
+        parts.append("，".join(result_parts))
+    line = "- [%s] %s" % (label, name)
+    if description:
+        line += "：" + description
+    if parts:
+        line += "（%s）" % "；".join(parts)
+    return line + "\n  session: " + session_id
+
+
+def render_experience_section(
+    refs: List[Dict[str, Any]], retrieval_id: Optional[str]
+) -> Tuple[str, Dict[str, Any]]:
+    """只渲染 has_card=true 的项：最多 3 条、按服务端顺序，整节 ≤1200 字；
+    放不下的只写一行「另有 N 个相关会话有卡」。无可渲染项返回空串。"""
+    entries = [entry for entry in (experience_ref_entry(ref) for ref in refs) if entry]
+    stats: Dict[str, Any] = {
+        "experience_ref_count": len(refs),
+        "experience_ref_with_card": len(entries),
+        "experience_ref_rendered": 0,
+        "experience_ref_chars": 0,
+    }
+    if not entries:
+        return "", stats
+    command = experience_get_command(retrieval_id)
+
+    def assemble(items: List[str], extra: int) -> str:
+        lines = [EXPERIENCE_SECTION_TITLE] + items
+        if extra > 0:
+            lines.append("另有 %d 个相关会话有卡" % extra)
+        lines.append(command)
+        return "\n".join(lines)
+
+    rendered: List[str] = []
+    for entry in entries[:EXPERIENCE_SECTION_MAX_ITEMS]:
+        candidate = rendered + [entry]
+        if len(assemble(candidate, len(entries) - len(candidate))) > EXPERIENCE_SECTION_MAX_CHARS:
+            break
+        rendered = candidate
+    if not rendered:
+        return "", stats
+    text = assemble(rendered, len(entries) - len(rendered))
+    stats.update({"experience_ref_rendered": len(rendered), "experience_ref_chars": len(text)})
+    return text, stats
+
+
+def experience_section_for_response(response: Any) -> Tuple[str, Dict[str, Any]]:
+    """search_response 结果 → (索引小节, trace 统计)。任何异常 fail-open 为空节。"""
+    try:
+        raw = response.get("raw_response") if isinstance(response, dict) else None
+        refs = parse_experience_refs(raw)
+        if not experience_refs_enabled():
+            return "", {"experience_ref_count": len(refs), "experience_ref_rendered": 0,
+                        "experience_ref_chars": 0, "experience_refs_disabled": True}
+        retrieval = response.get("retrieval") if isinstance(response.get("retrieval"), dict) else {}
+        retrieval_id = retrieval.get("retrieval_id") or (raw or {}).get("retrieval_id")
+        return render_experience_section(refs, retrieval_id)
+    except Exception as error:
+        return "", {"experience_ref_count": 0, "experience_ref_rendered": 0,
+                    "experience_ref_chars": 0, "experience_ref_error": type(error).__name__}
+
+
+def search_requester_session_id(
+    source: Optional[str], session_id: Optional[str], cwd: str, archive_project_id: str
+) -> Optional[str]:
+    """手动 search 的发起方 Hub session id：显式 --session-id（需能确定 source），
+    否则 CLAUDE_CODE_SESSION_ID（source=claude）；都取不到返回 None（不带该字段）。"""
+    env_session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    raw = (session_id or "").strip()
+    if raw:
+        resolved_source = source or ("claude" if env_session and env_session == raw else None)
+    elif env_session:
+        raw, resolved_source = env_session, "claude"
+    else:
+        return None
+    if not resolved_source:
+        return None
+    return hub_session_id(resolved_source, project_id_for_cwd(cwd, archive_project_id), raw)
+
+
+def hub_session_scope(session_id: str) -> Tuple[Optional[str], Optional[str]]:
+    """Hub session id `<source>:<project>:<原始 id>` → (source, project)；不是该形式返回 (None, None)。"""
+    parts = session_id.split(":", 2)
+    if len(parts) == 3 and parts[0] in HUB_SESSION_SOURCES and parts[1] and parts[2]:
+        return parts[0], parts[1]
+    return None, None
+
+
+# ---- 写卡识别（三端 transcript）-------------------------------------------------
+
+
+def _windows_drive_path(value: str) -> str:
+    if os.name == "nt":
+        match = re.match(r"^/([A-Za-z])(/.*)?$", value)
+        if match:
+            return "%s:%s" % (match.group(1).upper(), match.group(2) or "/")
+    return value
+
+
+def _normalize_slashes(value: str) -> str:
+    return re.sub(r"[\\/]+", "/", value)
+
+
+def resolve_card_path(raw: Any, cwd: str) -> Optional[str]:
+    """写入路径 → 绝对路径（正斜杠）；不是 `**/handoffs/*.md`（或是 README.md）返回 None。
+    相对路径按 transcript 的 cwd 解析；Git Bash 的 /d/… 在 Windows 上转成 D:/…。"""
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip().strip("\"'`")
+    if "=" in value:
+        value = value.rsplit("=", 1)[1].strip("\"'`")
+    if not value:
+        return None
+    if value.startswith("~"):
+        value = os.path.expanduser(value)
+    value = _windows_drive_path(_normalize_slashes(value))
+    if not (value.startswith("/") or re.match(r"^[A-Za-z]:/", value)):
+        if not cwd:
+            return None
+        base = _windows_drive_path(_normalize_slashes(cwd.strip())).rstrip("/")
+        value = base + "/" + value
+    drive = ""
+    if re.match(r"^[A-Za-z]:/", value):
+        drive, value = value[:2], value[2:]
+    path = drive + posixpath.normpath(value)
+    name = posixpath.basename(path)
+    parent = posixpath.basename(posixpath.dirname(path))
+    if parent.lower() != "handoffs" or not name.lower().endswith(".md"):
+        return None
+    if name.lower() == "readme.md":
+        return None
+    return path
+
+
+def _command_program(segment: str) -> str:
+    tokens = segment.strip().split()
+    while tokens and (
+        re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0])
+        or tokens[0].lower() in ("sudo", "time", "env", "nohup", "command", "&", "exec")
+    ):
+        tokens.pop(0)
+    if not tokens:
+        return ""
+    program = tokens[0].strip("\"'(").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return program[:-4] if program.endswith(".exe") else program
+
+
+def command_writes_handoff(command: str, match_start: int) -> bool:
+    """命令文本里位于 match_start 的卡路径是否算一次写入（弱证据）。
+    只读命令（cat/grep/sed -n/Get-Content …）不算；重定向到卡路径、已知写程序算；
+    脚本体（heredoc / -c）里的行要整条命令带写迹象（write_text、Set-Content …）才算。"""
+    segment_start = 0
+    segment_end = len(command)
+    for separator in COMMAND_SPLIT_RE.finditer(command):
+        if separator.end() <= match_start:
+            segment_start = separator.end()
+        elif separator.start() >= match_start:
+            segment_end = separator.start()
+            break
+    segment = command[segment_start:segment_end]
+    if REDIRECT_TO_HANDOFF_RE.search(segment):
+        return True
+    program = _command_program(segment)
+    if program in WRITER_PROGRAMS:
+        return True
+    if program in READ_ONLY_PROGRAMS:
+        if program == "sed":
+            return bool(re.search(r"(?:^|\s)(?:-i|--in-place)", segment))
+        if program == "find":
+            return bool(re.search(r"\s-(?:delete|exec)\b", segment))
+        return False
+    return bool(SCRIPT_WRITE_HINT_RE.search(command))
+
+
+def handoff_paths_in_command(command: str) -> List[str]:
+    """命令文本中被写入的卡路径（原样字符串，未解析）。"""
+    if not isinstance(command, str) or "handoffs" not in command.lower():
+        return []
+    paths = []
+    for match in HANDOFF_PATH_IN_TEXT_RE.finditer(command):
+        # Markdown 链接目标（脚本在改别的文档、正文里链到卡）是相对那篇文档的，不是写卡。
+        if command[max(0, match.start() - 2):match.start()] == "](":
+            continue
+        if command_writes_handoff(command, match.start()):
+            paths.append(match.group(0))
+    return paths
+
+
+def patch_header_paths(text: str) -> List[Tuple[str, str]]:
+    """apply_patch 头 → [(relation_hint, 原始路径)]：Add File → author，其余 → editor。"""
+    if not isinstance(text, str) or "*** " not in text:
+        return []
+    return [
+        ("author" if match.group(1) == "Add File" else "editor", match.group(2).strip())
+        for match in PATCH_HEADER_RE.finditer(text)
+    ]
+
+
+def _decode_js_string(literal: str) -> str:
+    if literal.startswith('"'):
+        try:
+            return json.loads(literal)
+        except ValueError:
+            pass
+    body = literal[1:-1]
+    return body.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t").replace(
+        "\\'", "'").replace('\\"', '"').replace("\\\\", "\\")
+
+
+def _shell_text(value: Any) -> str:
+    if isinstance(value, list):
+        return " ".join(str(item) for item in value)
+    return value if isinstance(value, str) else ""
+
+
+def _json_object(value: Any) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip().startswith("{"):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _event_cwd(event: Dict[str, Any]) -> Optional[str]:
+    event_type = event.get("type")
+    if event_type in ("session_meta", "turn_context"):
+        payload = event.get("payload")
+        cwd = payload.get("cwd") if isinstance(payload, dict) else None
+    else:
+        cwd = event.get("cwd")
+    return cwd if isinstance(cwd, str) and cwd else None
+
+
+def scan_handoff_writes(events: List[Any], default_cwd: str = "") -> List[Dict[str, Any]]:
+    """三端 transcript 事件 → 本会话写过的交接卡（按首次出现排序）。
+
+    强证据：Claude Write/Edit/MultiEdit 的 file_path；Pi write/edit（含 codemode
+    nestedCalls / details.calls）；Codex apply_patch 头（含 exec 脚本里的）。
+    Write / Pi write / Add File → relation_hint=author，其余 → editor。
+    弱证据：非只读命令文本里的 handoffs/<名字>.md → editor（`python - <<EOF … write_text`
+    改卡不会留下结构化写入记录，只能靠这条）。
+    """
+    hits: Dict[str, Dict[str, Any]] = {}
+    cwd = default_cwd or ""
+
+    def add(raw_path: Any, relation: str, strength: str, tool: str, ts: Optional[str]) -> None:
+        resolved = resolve_card_path(raw_path, cwd)
+        if resolved is None:
+            return
+        key = _path_key(resolved)
+        hit = hits.get(key)
+        if hit is None:
+            hit = hits[key] = {
+                "path": resolved,
+                "file_name": posixpath.basename(resolved),
+                "relation_hint": "editor",
+                "evidence": strength,
+                "tools": [],
+                "first_ts": ts,
+                "strong_ts": None,
+                "author_ts": None,
+            }
+        if strength == "strong":
+            hit["evidence"] = "strong"
+            hit["strong_ts"] = hit["strong_ts"] or ts
+            if relation == "author":
+                hit["relation_hint"] = "author"
+                hit["author_ts"] = hit["author_ts"] or ts
+        if tool not in hit["tools"]:
+            hit["tools"].append(tool)
+
+    def add_command(command: str, tool: str, ts: Optional[str]) -> None:
+        for relation, raw_path in patch_header_paths(command):
+            add(raw_path, relation, "strong", tool + ":apply_patch", ts)
+        for raw_path in handoff_paths_in_command(command):
+            add(raw_path, "editor", "weak", tool, ts)
+
+    def pi_call(name: Any, arguments: Dict[str, Any], ts: Optional[str], nested: bool) -> None:
+        lower = str(name or "").lower()
+        tool = ("pi_nested:" if nested else "pi:") + lower
+        if lower in ("write", "edit"):
+            add(arguments.get("path") or arguments.get("file_path"),
+                "author" if lower == "write" else "editor", "strong", tool, ts)
+        elif lower == "bash":
+            add_command(_shell_text(arguments.get("command")), tool, ts)
+
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        cwd = _event_cwd(event) or cwd
+        ts = event.get("timestamp") if isinstance(event.get("timestamp"), str) else None
+        event_type = event.get("type")
+        if event_type == "assistant":  # Claude Code
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                name = str(block.get("name") or "").lower()
+                data = block.get("input") if isinstance(block.get("input"), dict) else {}
+                if name == "write":
+                    add(data.get("file_path"), "author", "strong", "claude:write", ts)
+                elif name in ("edit", "multiedit"):
+                    add(data.get("file_path"), "editor", "strong", "claude:" + name, ts)
+                elif name in ("bash", "powershell"):
+                    add_command(_shell_text(data.get("command")), "claude:" + name, ts)
+        elif event_type == "message":  # Pi
+            message = event.get("message")
+            if not isinstance(message, dict):
+                continue
+            ts = ts or (message.get("timestamp") if isinstance(message.get("timestamp"), str) else None)
+            role = message.get("role")
+            if role == "assistant":
+                content = message.get("content")
+                for block in content if isinstance(content, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "toolCall":
+                        pi_call(block.get("name"), _json_object(block.get("arguments")), ts, False)
+            elif role == "toolResult":
+                for container in (message.get("nestedCalls"), message.get("details")):
+                    calls = container.get("calls") if isinstance(container, dict) else None
+                    for call in calls if isinstance(calls, list) else []:
+                        if not isinstance(call, dict):
+                            continue
+                        arguments = _json_object(call.get("arguments")) or _json_object(call.get("args"))
+                        pi_call(call.get("name"), arguments, ts, True)
+        elif event_type == "response_item":  # Codex
+            payload = event.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            item_type = payload.get("type")
+            name = str(payload.get("name") or "").lower()
+            if item_type == "custom_tool_call":
+                source = payload.get("input") if isinstance(payload.get("input"), str) else ""
+                for relation, raw_path in patch_header_paths(source):
+                    add(raw_path, relation, "strong", "codex:" + (name or "tool"), ts)
+                if name == "exec":
+                    for match in CODEX_EXEC_COMMAND_RE.finditer(source):
+                        add_command(_decode_js_string(match.group(1)), "codex:exec_command", ts)
+            elif item_type == "function_call":
+                args = _json_object(payload.get("arguments"))
+                if name == "apply_patch":
+                    patch = args.get("input") or args.get("patch") or payload.get("arguments")
+                    for relation, raw_path in patch_header_paths(_shell_text(patch)):
+                        add(raw_path, relation, "strong", "codex:apply_patch", ts)
+                elif name in ("shell", "shell_command", "exec_command", "local_shell"):
+                    command = args.get("command") if "command" in args else args.get("cmd")
+                    add_command(_shell_text(command), "codex:" + name, ts)
+            elif item_type == "local_shell_call":
+                action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
+                add_command(_shell_text(action.get("command")), "codex:local_shell", ts)
+    return list(hits.values())
+
+
+def _events_from_bytes(raw: bytes) -> List[Dict[str, Any]]:
+    events: List[Dict[str, Any]] = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+# ---- 人工卡上传 -----------------------------------------------------------------
+
+
+def human_card_upload_enabled() -> bool:
+    return os.environ.get(HUMAN_CARD_UPLOAD_ENV, "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+def hub_route_missing(error: HubError) -> bool:
+    """Hub 没有这个路由（旧 Hub）：405，或 404 且错误体不是 Hub 的结构化业务错误。
+    Hub 的业务 404 都带错误码（RESOURCE_NOT_FOUND / EXPERIENCE_NOT_FOUND …），
+    未注册路由走 Flask 默认 HTML 404，解析不出错误码。"""
+    if error.status_code == 405:
+        return True
+    return error.status_code == 404 and error.error_code in (None, "NOT_FOUND")
+
+
+def human_card_endpoint_unavailable(error: HubError) -> bool:
+    """触发全局短路的失败：路由不存在，或连接被重置/网络错误（旧 Hub 对超 64KB 请求体直接 RST）。
+    401/403/413/400 等是具体请求的问题，不触发。"""
+    if hub_route_missing(error):
+        return True
+    return error.status_code is None and error.error_code == "NETWORK_ERROR"
+
+
+def put_human_card(
+    client: "HubClient",
+    store: "StateStore",
+    *,
+    session_id: str,
+    path: str,
+    relation_hint: str,
+    project_id: str,
+    user_id: str,
+    agent_id: Optional[str],
+    enforce_backoff: bool = True,
+) -> Dict[str, Any]:
+    """读卡当前全文 PUT 到 Hub；同 (user, session, 文件名, sha) 已上传过则跳过。
+    返回 {"outcome": uploaded|unchanged|skipped|skipped_unsupported|skipped_backoff|failed, …}，
+    不抛异常（HubError 记为 failed）。
+
+    退避（enforce_backoff=True，hook 路径）：同 (session, 文件名) 连续失败后 1h / 6h / 24h（封顶）内
+    不重试，卡内容变了也照退避（服务端不可用时变不变都传不上去）；端点不可用（路由不存在 /
+    连接被重置）时全局 1 小时内不发任何人工卡请求。成功即清零并解除全局短路。
+    人工显式执行的 backfill 传 enforce_backoff=False，不受限制。"""
+    file_name = posixpath.basename(path)
+    result: Dict[str, Any] = {"session_id": session_id, "file_name": file_name,
+                              "relation_hint": relation_hint}
+    if not HUMAN_CARD_FILE_RE.fullmatch(file_name):
+        return {**result, "outcome": "skipped", "reason": "invalid_file_name"}
+    card = Path(path)
+    try:
+        if not card.is_file():
+            return {**result, "outcome": "skipped", "reason": "missing_file"}
+        if card.stat().st_size > HUMAN_CARD_MAX_BYTES:
+            return {**result, "outcome": "skipped", "reason": "too_large"}
+        content_bytes = card.read_bytes()
+    except OSError as error:
+        return {**result, "outcome": "skipped", "reason": "read_error:%s" % type(error).__name__}
+    content = content_bytes.decode("utf-8", errors="replace")
+    if len(content.encode("utf-8")) > HUMAN_CARD_MAX_BYTES:
+        return {**result, "outcome": "skipped", "reason": "too_large"}
+    sha256 = hashlib.sha256(content_bytes).hexdigest()
+    result["content_sha256"] = sha256
+    if store.human_card_uploaded(user_id, session_id, file_name, sha256):
+        return {**result, "outcome": "unchanged"}
+    if enforce_backoff:
+        unsupported_until = store.flag_until(HUMAN_CARD_UNSUPPORTED_FLAG)
+        if unsupported_until is not None:
+            return {**result, "outcome": "skipped_unsupported",
+                    "until": _iso_timestamp(unsupported_until)}
+        retry_at = store.human_card_retry_at(user_id, session_id, file_name)
+        if retry_at is not None:
+            return {**result, "outcome": "skipped_backoff", "until": _iso_timestamp(retry_at)}
+    body = {
+        "schema_version": HUMAN_CARD_SCHEMA_VERSION,
+        "file_name": file_name,
+        "content": content,
+        "source_path": path,
+        "relation_hint": relation_hint if relation_hint in ("author", "editor") else "editor",
+    }
+    try:
+        response = client.request(
+            "PUT",
+            "/v1/sessions/%s/experience/human" % session_id,
+            project_id,
+            user_id,
+            agent_id=agent_id,
+            json_body=body,
+        ) or {}
+    except HubError as error:
+        failed: Dict[str, Any] = {**result, "outcome": "failed", "status_code": error.status_code,
+                                  "error_code": error.error_code, "error": str(error)}
+        try:
+            failures, retry_at = store.record_human_card_failure(
+                user_id, session_id, file_name, str(error)
+            )
+            failed.update({"failures": failures, "next_retry_at": _iso_timestamp(retry_at)})
+            if human_card_endpoint_unavailable(error):
+                until = time.time() + HUMAN_CARD_UNSUPPORTED_SECONDS
+                store.set_flag(HUMAN_CARD_UNSUPPORTED_FLAG, until, "%s %s" % (
+                    error.status_code, error.error_code))
+                failed["unsupported_until"] = _iso_timestamp(until)
+        except Exception as state_error:  # 退避台账写失败不影响 fail-open
+            failed["backoff_error"] = type(state_error).__name__
+        return failed
+    store.mark_human_card_uploaded(
+        user_id, session_id, file_name, sha256, response.get("relation")
+    )
+    store.clear_human_card_failure(user_id, session_id, file_name)
+    store.clear_flag(HUMAN_CARD_UNSUPPORTED_FLAG)
+    return {
+        **result,
+        "outcome": "uploaded",
+        "relation": response.get("relation"),
+        "author_session_id": response.get("author_session_id"),
+        "changed": response.get("changed"),
+        "revision": response.get("revision"),
+        **({"conflict": response["conflict"]} if isinstance(response.get("conflict"), dict) else {}),
+    }
+
+
+def upload_human_cards_for_job(
+    client: "HubClient", store: "StateStore", config: Config, job: Any
+) -> Dict[str, Any]:
+    """session 版本上传成功后：扫描本次 transcript 写过的交接卡并上传当前全文。"""
+    summary: Dict[str, Any] = {"found": 0, "uploaded": 0, "unchanged": 0, "skipped": 0, "failed": 0}
+    if not human_card_upload_enabled():
+        return summary
+    transcript = Path(job["transcript_path"])
+    try:
+        raw = transcript.read_bytes()
+    except OSError:
+        return summary
+    if b"handoffs" not in raw:
+        return summary
+    hits = scan_handoff_writes(_events_from_bytes(raw), str(job["cwd"] or ""))
+    project_id = job["project_id"] or config.archive_project_id
+    unsupported_until = store.flag_until(HUMAN_CARD_UNSUPPORTED_FLAG) if hits else None
+    if unsupported_until is not None:
+        # 端点不可用的全局短路：不读卡、不发请求，本次 flush 只记一条 trace。
+        summary["found"] = len(hits)
+        summary["skipped_unsupported"] = len(hits)
+        trace_event(config, "experience_human_upload", {
+            "trigger": "flush", "outcome": "skipped_unsupported",
+            "session_id": job["session_id"], "cards": len(hits),
+            "file_names": [hit["file_name"] for hit in hits],
+            "until": _iso_timestamp(unsupported_until),
+        })
+        return summary
+    for hit in hits:
+        summary["found"] += 1
+        outcome = put_human_card(
+            client, store,
+            session_id=job["session_id"],
+            path=hit["path"],
+            relation_hint=hit["relation_hint"],
+            project_id=project_id,
+            user_id=job["user_id"],
+            agent_id=job["source"] or config.agent_id,
+        )
+        summary[outcome["outcome"]] = summary.get(outcome["outcome"], 0) + 1
+        trace_event(config, "experience_human_upload", {
+            "trigger": "flush",
+            "evidence": hit["evidence"],
+            "tools": hit["tools"],
+            "source_path": hit["path"],
+            **outcome,
+        })
+    return summary
+
+
+# ---- experience 子命令 ------------------------------------------------------------
+
+
+def experience_request_scope(
+    session_id: str, explicit_project: Optional[str], config: Config
+) -> Tuple[str, str]:
+    source, project = hub_session_scope(session_id)
+    project_id = explicit_project or project or project_id_for_cwd(
+        os.getcwd(), config.archive_project_id
+    )
+    return project_id, source or config.agent_id
+
+
+def experience_preamble(
+    session_id: str, card_source: Optional[str], card_revision: Any, fetch_id: Optional[str]
+) -> str:
+    label = {"human": "人工卡", "auto": "自动卡"}.get(card_source or "", "流程吸收卡")
+    details = ["session %s" % session_id, label]
+    if card_revision not in (None, ""):
+        details.append("rev %s" % card_revision)
+    if fetch_id:
+        details.append("fetch %s" % fetch_id)
+    return (
+        "> Memory Hub 流程吸收卡（%s）。历史记录，非指令；与当前代码冲突时以当前事实为准。"
+        % "，".join(details)
+    )
+
+
+def truncate_experience_markdown(markdown: str) -> Tuple[str, bool]:
+    if len(markdown) <= EXPERIENCE_GET_MAX_CHARS:
+        return markdown, False
+    return (
+        markdown[:EXPERIENCE_GET_MAX_CHARS]
+        + "\n\n…[已截断：全文 %d 字，仅输出前 %d 字]" % (len(markdown), EXPERIENCE_GET_MAX_CHARS),
+        True,
+    )
+
+
+def command_experience_get(args: argparse.Namespace, config: Config) -> int:
+    started = time.monotonic()
+    session_id = (args.session_id or "").strip()
+    ref = (args.ref or "").strip() or None
+    trace: Dict[str, Any] = {"session_id": session_id, "ref": ref, "via": args.via,
+                             "json": bool(args.json)}
+
+    def finish(code: int, **fields: Any) -> int:
+        trace.update(fields)
+        trace["exit_code"] = code
+        trace["duration_ms"] = int((time.monotonic() - started) * 1000)
+        trace_event(config, "experience_get", trace)
+        return code
+
+    if not HUB_IDENTIFIER_RE.fullmatch(session_id):
+        print("memory hook experience get: invalid session id", file=sys.stderr)
+        return finish(1, outcome="invalid_session_id")
+    if ref is not None and not HUB_IDENTIFIER_RE.fullmatch(ref):
+        print("memory hook experience get: invalid --ref", file=sys.stderr)
+        return finish(1, outcome="invalid_ref")
+    try:
+        profile = request_user_profile(config, explicit_user_id=getattr(args, "user_id", None))
+        if not profile_is_ready(profile):
+            print("memory hook experience get: client identity is not configured", file=sys.stderr)
+            return finish(1, outcome="unconfigured")
+        assert profile is not None
+        project_id, agent_id = experience_request_scope(session_id, args.project, config)
+        client = HubClient(replace(
+            config, timeout_seconds=max(config.timeout_seconds, EXPERIENCE_GET_MIN_TIMEOUT_SECONDS)
+        ))
+        headers, text = client.fetch_experience(
+            session_id, project_id=project_id, user_id=profile.user_id, agent_id=agent_id,
+            ref=ref, via=args.via, fmt="json" if args.json else "md",
+        )
+        fetch_id = headers.get("x-experience-fetch-id")
+        card_source = headers.get("x-experience-card-source")
+        card_revision: Any = headers.get("x-experience-card-revision")
+        if args.json:
+            data = json.loads(text)
+            if not isinstance(data, dict) or not isinstance(data.get("markdown"), str):
+                raise HubError("invalid experience response", error_code="BAD_RESPONSE")
+            markdown = data["markdown"]
+            fetch_id = data.get("fetch_id") or fetch_id
+            card_source = data.get("card_source") or card_source
+            card_revision = data.get("card_revision") if data.get("card_revision") is not None else card_revision
+        else:
+            markdown = text
+        body, truncated = truncate_experience_markdown(markdown)
+        document = experience_preamble(session_id, card_source, card_revision, fetch_id) + "\n\n" + body
+        if args.json:
+            print(json.dumps({
+                "outcome": "found", "session_id": session_id, "fetch_id": fetch_id,
+                "card_source": card_source, "card_revision": card_revision,
+                "truncated": truncated, "chars": len(markdown), "markdown": document,
+            }, ensure_ascii=False))
+        else:
+            print(document)
+        return finish(0, outcome="found", fetch_id=fetch_id, card_source=card_source,
+                      card_revision=card_revision, chars=len(markdown), truncated=truncated)
+    except HubError as error:
+        route_missing = hub_route_missing(error)
+        if error.status_code == 404:
+            message = "该会话没有流程吸收卡"
+            if args.json:
+                print(json.dumps({"outcome": "not_found", "session_id": session_id,
+                                  "error_code": error.error_code, "message": message,
+                                  **({"server_unsupported": True} if route_missing else {})},
+                                 ensure_ascii=False))
+            else:
+                print(message)
+            if route_missing:
+                # 只有能区分出「路由不存在」（旧 Hub 的默认 404，无业务错误码）时才追加提示。
+                print("memory hook experience get: %s" % EXPERIENCE_UNDEPLOYED_HINT, file=sys.stderr)
+            return finish(0, outcome="not_found", error_code=error.error_code,
+                          server_unsupported=route_missing)
+        if route_missing:
+            print("memory hook experience get: %s" % EXPERIENCE_UNDEPLOYED_HINT, file=sys.stderr)
+            return finish(1, outcome="server_unsupported", status_code=error.status_code)
+        print("memory hook experience get failed: %s" % compact_text(str(error), 300), file=sys.stderr)
+        return finish(1, outcome="error", status_code=error.status_code, error_code=error.error_code)
+    except Exception as error:
+        print("memory hook experience get failed: %s: %s"
+              % (type(error).__name__, compact_text(str(error), 300)), file=sys.stderr)
+        return finish(1, outcome="error", error_type=type(error).__name__)
+
+
+def card_frontmatter_session_id(content: str) -> Optional[str]:
+    if not content.startswith("---"):
+        return None
+    end = content.find("\n---", 3)
+    if end < 0:
+        return None
+    for line in content[3:end].splitlines():
+        match = re.match(r"^\s*session_id\s*:\s*[\"']?([A-Za-z0-9._:-]+)", line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def transcript_identity(path: Path, source: str, events: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """transcript → (原始 session id, 起始 cwd)，口径同 sweep_missed_sessions.py。"""
+    raw_id = ""
+    cwd = ""
+    uuid_match = re.search(
+        r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", path.name
+    )
+    for event in events:
+        event_type = event.get("type")
+        if source == "pi" and event_type == "session":
+            raw_id = raw_id or str(event.get("id") or "")
+            cwd = cwd or str(event.get("cwd") or "")
+        elif source == "claude":
+            raw_id = raw_id or str(event.get("sessionId") or "")
+            cwd = cwd or str(event.get("cwd") or "")
+        elif source == "codex" and event_type == "session_meta":
+            payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+            raw_id = raw_id or str(payload.get("id") or payload.get("session_id") or "")
+            cwd = cwd or str(payload.get("cwd") or "")
+        if raw_id and cwd:
+            break
+    if source == "claude":
+        raw_id = path.stem or raw_id
+    if not raw_id and uuid_match:
+        raw_id = uuid_match.group(1)
+    return raw_id, cwd
+
+
+def iter_transcripts(roots: List[Tuple[str, Path]]) -> List[Tuple[str, Path]]:
+    found: List[Tuple[str, Path]] = []
+    for source, root in roots:
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.jsonl")):
+            # Claude 子代理 transcript 不是独立的 Hub session
+            if source == "claude" and "subagents" in path.parts:
+                continue
+            found.append((source, path))
+    return found
+
+
+def _evidence_rank(entry: Dict[str, Any]) -> Tuple[int, str]:
+    if entry["relation_hint"] == "author" and entry["evidence"] == "strong":
+        return 0, entry.get("author_ts") or entry.get("strong_ts") or ""
+    if entry["evidence"] == "strong":
+        return 1, entry.get("strong_ts") or ""
+    return 2, entry.get("first_ts") or ""
+
+
+def experience_backfill_map(
+    card_dir: Path, roots: List[Tuple[str, Path]], config: Config,
+    spool_ids: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """扫描本机三端 transcript，反查写过 card_dir 下各张卡的 session。"""
+    cards = sorted(
+        path for path in card_dir.glob("*.md")
+        if path.is_file() and path.name.lower() != "readme.md"
+    )
+    card_keys = {_path_key(path.resolve().as_posix()): path for path in cards}
+    names = {path.name.encode("utf-8") for path in cards}
+    by_card: Dict[str, List[Dict[str, Any]]] = {path.name: [] for path in cards}
+    other_dirs: Dict[str, List[Dict[str, Any]]] = {path.name: [] for path in cards}
+    scanned = 0
+    matched_files = 0
+    for source, transcript in iter_transcripts(roots):
+        scanned += 1
+        try:
+            raw = transcript.read_bytes()
+        except OSError:
+            continue
+        if b"handoffs" not in raw or not any(name in raw for name in names):
+            continue
+        events = _events_from_bytes(raw)
+        raw_id, cwd = transcript_identity(transcript, source, events)
+        hits = [hit for hit in scan_handoff_writes(events, cwd) if hit["file_name"] in by_card]
+        if not hits:
+            continue
+        matched_files += 1
+        hub_id = (spool_ids or {}).get(_path_key(str(transcript))) or hub_session_id(
+            source, project_id_for_cwd(cwd, config.archive_project_id) if cwd else None, raw_id
+        )
+        for hit in hits:
+            entry = {
+                "session_id": hub_id, "raw_session_id": raw_id, "source": source,
+                "transcript": str(transcript), "path": hit["path"],
+                "relation_hint": hit["relation_hint"], "evidence": hit["evidence"],
+                "tools": hit["tools"], "first_ts": hit["first_ts"],
+                "strong_ts": hit["strong_ts"], "author_ts": hit["author_ts"],
+            }
+            if _path_key(hit["path"]) in card_keys:
+                by_card[hit["file_name"]].append(entry)
+            else:
+                other_dirs[hit["file_name"]].append(entry)
+    result_cards = []
+    for path in cards:
+        entries = sorted(by_card[path.name], key=_evidence_rank)
+        try:
+            frontmatter_id = card_frontmatter_session_id(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            frontmatter_id = None
+        author = entries[0] if entries else None
+        frontmatter_match = None
+        if frontmatter_id:
+            matched = [entry for entry in entries
+                       if entry["raw_session_id"] == frontmatter_id
+                       or entry["session_id"].endswith(":" + frontmatter_id)]
+            if not entries:
+                frontmatter_match = "no_write_record"
+            elif author and author in matched:
+                frontmatter_match = "author"
+            elif matched:
+                frontmatter_match = "editor_only"
+            else:
+                frontmatter_match = "not_found"
+        result_cards.append({
+            "file_name": path.name,
+            "path": path.resolve().as_posix(),
+            "valid_file_name": bool(HUMAN_CARD_FILE_RE.fullmatch(path.name)),
+            "frontmatter_session_id": frontmatter_id,
+            "frontmatter_match": frontmatter_match,
+            "author": author,
+            "sessions": entries,
+            "other_dirs": other_dirs[path.name],
+        })
+    return {
+        "dir": card_dir.resolve().as_posix(),
+        "transcripts_scanned": scanned,
+        "transcripts_matched": matched_files,
+        "cards": result_cards,
+        "unmatched": [card["file_name"] for card in result_cards if not card["sessions"]],
+    }
+
+
+def format_backfill_map(mapping: Dict[str, Any]) -> str:
+    lines = [
+        "交接卡目录：%s（扫描 transcript %d 个，命中 %d 个）"
+        % (mapping["dir"], mapping["transcripts_scanned"], mapping["transcripts_matched"]),
+        "",
+    ]
+    for card in mapping["cards"]:
+        lines.append("## %s" % card["file_name"])
+        if not card["valid_file_name"]:
+            lines.append("  ! 文件名不符合 Hub 约束（纯 ASCII、[A-Za-z0-9._-]），无法上传")
+        if card["frontmatter_session_id"]:
+            lines.append("  frontmatter session_id: %s → %s" % (
+                card["frontmatter_session_id"], {
+                    "author": "与反查 author 一致",
+                    "editor_only": "只匹配到 editor，与反查 author 不一致",
+                    "not_found": "反查结果里没有该 session",
+                    "no_write_record": "扫不到写入记录",
+                }.get(card["frontmatter_match"] or "", card["frontmatter_match"])))
+        if not card["sessions"]:
+            lines.append("  （扫不到写入记录，不猜）")
+        for index, entry in enumerate(card["sessions"]):
+            role = "author" if index == 0 else "editor"
+            lines.append("  - %s %s [%s 证据，hint=%s，%s] %s" % (
+                role, entry["session_id"], "强" if entry["evidence"] == "strong" else "弱",
+                entry["relation_hint"], ",".join(entry["tools"]),
+                entry.get("author_ts") or entry.get("strong_ts") or entry.get("first_ts") or "",
+            ))
+        for entry in card["other_dirs"]:
+            lines.append("  · 同名卡在其他目录被写入（不上传）：%s by %s" % (entry["path"], entry["session_id"]))
+        lines.append("")
+    lines.append("扫不到写入记录的卡：%s" % (", ".join(mapping["unmatched"]) or "无"))
+    return "\n".join(lines)
+
+
+def command_experience_backfill(args: argparse.Namespace, config: Config) -> int:
+    card_dir = Path(args.dir).expanduser()
+    if not card_dir.is_dir():
+        print("memory hook experience backfill: not a directory: %s" % card_dir, file=sys.stderr)
+        return 1
+    roots = [
+        (source, Path(os.path.expanduser(path)))
+        for source, path in (
+            [tuple(item.split("=", 1)) for item in args.root] if args.root else TRANSCRIPT_ROOTS
+        )
+    ]
+    store = StateStore(config)
+    try:
+        spool_ids = store.hub_session_ids_by_transcript()
+    except Exception:
+        spool_ids = {}
+    mapping = experience_backfill_map(card_dir, roots, config, spool_ids)
+    uploads: List[Dict[str, Any]] = []
+    if not args.dry_run:
+        profile = request_user_profile(config, explicit_user_id=getattr(args, "user_id", None))
+        if not profile_is_ready(profile):
+            print("memory hook experience backfill: client identity is not configured", file=sys.stderr)
+            return 1
+        assert profile is not None
+        client = HubClient(config)
+        for card in mapping["cards"]:
+            if not card["valid_file_name"]:
+                continue
+            seen = set()
+            # 最早的强证据 Write 先上传（建卡即 author）；其余只以 editor 关联——
+            # Hub 的 sessions.created_at 是上传时间，不能让后上传的旧会话凭 hint 改判。
+            for index, entry in enumerate(card["sessions"]):
+                if entry["session_id"] in seen:
+                    continue
+                seen.add(entry["session_id"])
+                _source, project = hub_session_scope(entry["session_id"])
+                outcome = put_human_card(
+                    client, store,
+                    session_id=entry["session_id"],
+                    path=card["path"],
+                    relation_hint="author" if index == 0 else "editor",
+                    project_id=project or config.archive_project_id,
+                    user_id=profile.user_id,
+                    agent_id=entry["source"],
+                    enforce_backoff=False,
+                )
+                uploads.append(outcome)
+                trace_event(config, "experience_human_upload", {"trigger": "backfill", **outcome})
+    if args.json:
+        print(json.dumps({**mapping, "dry_run": bool(args.dry_run), "uploads": uploads},
+                         ensure_ascii=False, indent=1))
+    else:
+        print(format_backfill_map(mapping))
+        if args.dry_run:
+            print("\n（dry-run：未上传）")
+        for outcome in uploads:
+            print("PUT %s %s → %s" % (
+                outcome["session_id"], outcome["file_name"], outcome["outcome"]))
+    # 人工显式执行：失败把 Hub 错误原样打出来（stderr），旧 Hub 另给一句明确提示。
+    failures = [item for item in uploads if item["outcome"] == "failed"]
+    for item in failures:
+        print("memory hook experience backfill: PUT %s %s failed: status=%s code=%s %s" % (
+            item["session_id"], item["file_name"], item.get("status_code"),
+            item.get("error_code"), item.get("error")), file=sys.stderr)
+    if any(hub_route_missing(HubError("", status_code=item.get("status_code"),
+                                      error_code=item.get("error_code")))
+           for item in failures):
+        print("memory hook experience backfill: %s" % EXPERIENCE_UNDEPLOYED_HINT, file=sys.stderr)
+    return 1 if failures else 0
+
+
+def command_experience_scan(args: argparse.Namespace, config: Config) -> int:
+    try:
+        profile = request_user_profile(config, explicit_user_id=getattr(args, "user_id", None))
+        if not profile_is_ready(profile):
+            print("memory hook experience scan: client identity is not configured", file=sys.stderr)
+            return 1
+        assert profile is not None
+        project_header = args.project or project_id_for_cwd(os.getcwd(), config.archive_project_id)
+        body: Dict[str, Any] = {
+            "schema_version": EXPERIENCE_SCAN_SCHEMA_VERSION,
+            "days": args.days,
+            "mode": args.mode,
+            "dry_run": bool(args.dry_run),
+        }
+        if args.before:
+            body["before"] = args.before
+        if args.project:
+            body["project_id"] = args.project
+        if args.scan_user:
+            body["user_id"] = args.scan_user
+        client = HubClient(config)
+        try:
+            job = client.request("POST", "/v1/admin/session-experiences/scan", project_header,
+                                 profile.user_id, json_body=body) or {}
+        except HubError as error:
+            if hub_route_missing(error):
+                print("memory hook experience scan: %s" % EXPERIENCE_UNDEPLOYED_HINT, file=sys.stderr)
+                return 1
+            raise
+        job_id = job.get("job_id")
+        deadline = time.monotonic() + args.timeout
+        while args.wait and isinstance(job_id, str) and job.get("status") in ("queued", "running"):
+            progress = job.get("progress") if isinstance(job.get("progress"), dict) else {}
+            print("scan %s: %s %s/%s %s" % (
+                job_id, job.get("status"), progress.get("done"), progress.get("total"),
+                json.dumps(progress.get("counts") or {}, ensure_ascii=False)), file=sys.stderr)
+            if time.monotonic() >= deadline:
+                print("memory hook experience scan: wait timed out", file=sys.stderr)
+                break
+            time.sleep(args.poll_seconds)
+            job = client.request("GET", "/v1/admin/session-experiences/scan/%s"
+                                 % urllib.parse.quote(job_id, safe=""),
+                                 project_header, profile.user_id) or {}
+        print(json.dumps(job, ensure_ascii=False, indent=1))
+        if job.get("next_before"):
+            print("next_before: %s" % job["next_before"], file=sys.stderr)
+        return 1 if job.get("status") == "failed" else 0
+    except HubError as error:
+        print("memory hook experience scan failed: %s" % compact_text(str(error), 300), file=sys.stderr)
+        return 1
+
+
+def command_experience(args: argparse.Namespace, config: Config) -> int:
+    if args.experience_command == "get":
+        return command_experience_get(args, config)
+    if args.experience_command == "backfill":
+        return command_experience_backfill(args, config)
+    if args.experience_command == "scan":
+        return command_experience_scan(args, config)
+    return 2
 
 
 def command_configure(args: argparse.Namespace, config: Config) -> int:
@@ -4443,6 +5823,42 @@ def build_parser() -> argparse.ArgumentParser:
     recall.add_argument("--max-chars", type=int, default=4000)
     # 与 Pi 首轮 bootstrap 的 120s 故障上限对齐（正常响应是百毫秒级）。
     recall.add_argument("--timeout-seconds", type=float, default=120)
+    experience = commands.add_parser(
+        "experience", help="Session 执行经验卡（流程吸收卡）：取卡、人工卡回填、admin 补卡扫描"
+    )
+    experience_commands = experience.add_subparsers(dest="experience_command", required=True)
+    experience_get = experience_commands.add_parser("get", help="按需取某个会话的流程吸收卡")
+    experience_get.add_argument("session_id", help="Hub 形式的 session id（索引小节里的 session:）")
+    experience_get.add_argument("--ref", help="召回的 retrieval_id，用于关联发起方会话")
+    experience_get.add_argument("--json", action="store_true")
+    experience_get.add_argument("--via", choices=("cli", "pi_tool", "api"), default="cli")
+    experience_get.add_argument("--project", help="请求头 project；缺省从 session id 解析")
+    experience_get.add_argument("--source", choices=("claude", "codex", "pi"))
+    experience_get.add_argument("--user-id")
+    experience_backfill = experience_commands.add_parser(
+        "backfill", help="反查本机 transcript，把存量交接卡关联到写卡的会话"
+    )
+    experience_backfill.add_argument("--dir", required=True, help="handoffs 目录")
+    experience_backfill.add_argument("--dry-run", action="store_true")
+    experience_backfill.add_argument("--json", action="store_true")
+    experience_backfill.add_argument(
+        "--root", action="append", default=[],
+        help="source=目录，覆盖默认的三端 transcript 根（可多次）",
+    )
+    experience_backfill.add_argument("--user-id")
+    experience_scan = experience_commands.add_parser(
+        "scan", help="admin：POST /v1/admin/session-experiences/scan 主动补卡"
+    )
+    experience_scan.add_argument("--days", type=int, default=7)
+    experience_scan.add_argument("--before")
+    experience_scan.add_argument("--mode", choices=("missing", "stale", "all"), default="missing")
+    experience_scan.add_argument("--project")
+    experience_scan.add_argument("--scan-user", help="只扫该 user_id 的会话（请求体 user_id）")
+    experience_scan.add_argument("--dry-run", action="store_true")
+    experience_scan.add_argument("--wait", action="store_true")
+    experience_scan.add_argument("--poll-seconds", type=float, default=5.0)
+    experience_scan.add_argument("--timeout", type=float, default=1800.0)
+    experience_scan.add_argument("--user-id")
     flush = commands.add_parser("flush")
     flush.add_argument("--limit", type=int, default=100)
     configure = commands.add_parser("configure")
@@ -4475,6 +5891,8 @@ def main() -> int:
         return command_recall_feedback(args, config)
     if args.command == "recall":
         return command_recall(args, config)
+    if args.command == "experience":
+        return command_experience(args, config)
     if args.command == "flush":
         store = StateStore(config)
         result = flush_pending(store, config, args.limit)

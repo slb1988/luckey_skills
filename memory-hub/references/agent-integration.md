@@ -181,6 +181,15 @@ v4 是纯 AFK 防抖（agent_end 只排程计时器，到期才 capture）——
 （v4→v5 的设计定版依据与丢失窗口分析见 [troubleshooting.md](troubleshooting.md)）。
 行为有 Node e2e 值守（`scripts/tests/test_pi_extension_e2e.py`，需 node，无 node 机器跳过）。
 
+### Pi 流程吸收卡索引与取卡（v42+）
+
+首轮预热与 `memory_search` 在注入正文之后追加 `memory_hook.py search --json` 渲染好的 `experience_section`
+（规则见 [api-notes.md](api-notes.md#session-执行经验卡流程吸收卡)，扩展不重复实现，只做 1500 字防御上限）；
+正文为空但有卡时同样带标题交付。新增 `memory_experience` 工具（参数 `session_id`、可选 `ref`）调用
+`memory_hook.py experience get … --json --via pi_tool`，返回带来源说明的 Markdown；没有卡返回「该会话没有流程吸收卡」，
+其他失败抛工具错误。trace：`project_bootstrap` / `search` 多 `experience_section_chars`，取卡记 kind=`experience`。
+e2e：`test_pi_extension_e2e.py::test_experience_index_injected_and_memory_experience_tool`。
+
 ### Pi 首轮召回的持久交付（v41+）
 
 首轮已放行的 `context` 以 `before_agent_start` 返回的 `message` 交付，不再返回整段 `systemPrompt` 覆盖。Pi 将其写为 `custom_message`，`customType=memory-hub-recall-v1`，provider 收到 user-role 的历史背景消息。`display:false` 只隐藏 TUI，正文仍进入上下文并保留在原始 JSONL/导出中。来源、scope、hash、结果文件引用保存在 `details`，不发给模型；候选池、打分理由和完整审计文件不进入消息正文。

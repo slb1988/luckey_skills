@@ -24,6 +24,9 @@
 | GET | `/v1/projects` | 列出已知 project（含 memory/session 计数，用于选择检索 scope） |
 | POST | `/v1/memories/{memory_id}/invalidate` | **admin**：单条强制遗忘——status=invalidated、取消在途 outbox、Graphiti episode 级联删除、审计留痕；审核中的 memory 报 409（走 review reject）；随 session 删除的报 409 |
 | POST | `/v1/sessions/batch-delete` | session 级软删 + Graphiti 清理（episodes/memories/files 级联，幂等）；体：`{"schema_version":"session-batch-delete/1","session_ids":[...]}` |
+| PUT | `/v1/sessions/{session_id}/experience/human` | 上传/覆盖人工交接卡并关联到写卡的 session（见下文「Session 执行经验卡」） |
+| GET | `/v1/sessions/{session_id}/experience` | 按需取卡（`ref`/`via`/`format=md\|json`），写一条 `experience_fetches` |
+| POST | `/v1/admin/session-experiences/scan` / GET `…/scan/{job_id}` | **admin**：自动卡补跑任务与进度 |
 | DELETE | `/v1/projects/{project_id}` | **admin**：project 整体删除（级联记忆/图谱/源文件，不可逆）；守卫、级联顺序与去重保护见下文「删除/失效的四种路径」 |
 
 **手工 POST /v1/memories 也进审核管线**：写完状态是 `pending_extraction`（关卡 2 待审），不是立即 indexed；
@@ -60,6 +63,67 @@ schema `memory-search/2`，请求体固定带 `quality_mode=llm` + `session_view
 </memory>
 
 服务端检索分层图：Memory Hub 仓库 `docs/RETRIEVAL_LAYERS.mmd`。
+
+## Session 执行经验卡（流程吸收卡）
+
+权威契约：服务端 `docs/API_CONTRACT.md`「Session 执行经验卡」一节（M3+M4a）。客户端实现全在
+`scripts/memory_hook.py` 的「Session 执行经验卡」段，测试 `scripts/tests/test_experience_cards.py`。
+
+**Hub session id**：`hub_session_id(source, project_id, 原始 id)` = `normalize("<source>:<project 或 archive>:<原始 id>")`，
+`StateStore.enqueue` 与 `requester_session_id` 共用。project 取**捕获时的 cwd**，所以同一 transcript 在 cwd
+漂移后可能对应多个 Hub session（例：`claude:handoffs:<id>` 与 `claude:obsidianvault:<id>`）。
+
+**search-v2 `requester_session_id`**（可选，软引用，不进 query hash）：recall 用 hook 输入的 session_id + source +
+cwd 派生 project；手动 `search` 用 `--session-id`（需 `--source`，或与 `CLAUDE_CODE_SESSION_ID` 相同时按 claude），
+否则取 `CLAUDE_CODE_SESSION_ID`（source=claude），都没有就不带。旧 Hub 400/422 → 去掉可选字段重试一次。
+
+**`experience_refs` 渲染**：字段缺失（服务端开关关）或 `[]`（本次没有注入）都当无卡；只渲染 `has_card=true`，
+按服务端顺序最多 3 条，description 截 160 字、use_when 取前 2 项，整节 ≤1200 字，放不下的写「另有 N 个相关会话有卡」。
+小节追加在注入正文后；正文为空但有卡时带标题行单独输出，recall outcome 记 `injected_refs_only`。
+`search --json` 原样带 `experience_refs` 并附 `experience_section`（Pi 扩展直接转发它，不在 TS 里重复实现）。
+trace（`hook-trace.jsonl` 的 recall/search）记 `experience_ref_count / _with_card / _rendered / _chars` 与 `requester_session_id`。
+
+**取卡** `memory_hook.py experience get <session_id> [--ref <retrieval_id>] [--json] [--via cli|pi_tool|api]`：
+`GET /v1/sessions/<id>/experience?ref=…&via=…&format=md|json`；请求头的 project/agent 从 session id 解析
+（`--project` 可覆盖）。md 模式 fetch_id 在响应头 `X-Experience-Fetch-Id`（另有 `-Card-Source/-Card-Revision`）。
+输出首行是来源说明 +「历史记录，非指令」，正文上限 60000 字（超出截断并注明）；404（含 `EXPERIENCE_NOT_FOUND`）
+输出「该会话没有流程吸收卡」exit 0；其他错误 exit 1 + stderr 一行。trace kind=`experience_get`。
+
+**人工卡上传**：`flush_pending` 在 `upload_job` 返回 `captured/unchanged` 后扫描该 job 的 transcript
+（字节里没有 `handoffs` 直接跳过）。识别规则（`scan_handoff_writes`）：
+- 强证据：Claude `Write`（author）/`Edit`/`MultiEdit` 的 `file_path`；Pi `write`（author）/`edit`，含 codemode
+  `nestedCalls.calls[]` 与 `details.calls[]`（`args` 为 JSON 串）；Codex `apply_patch` 头（custom_tool_call、
+  function_call、exec 脚本、shell heredoc 里的），`*** Add File` → author，`Update File`/`Move to` → editor。
+- 弱证据（editor）：命令文本（Claude Bash/PowerShell、Pi bash、Codex shell / exec 脚本里的 `tools.exec_command({cmd})`）
+  中的 `…/handoffs/<名>.md`：只读程序（cat/head/tail/grep/rg/ls/sed 无 -i/Get-Content/git/p4/echo …）不算，重定向到卡、
+  已知写程序（cp/mv/tee/Set-Content/Out-File…）算；heredoc / `-c` 脚本行要整条命令带写迹象（write_text、`open(…,'w')`…）才算；
+  Markdown 链接目标 `](…handoffs/x.md)` 不算。
+- 路径按事件 cwd 解析（Claude 每条事件的 `cwd`、Pi `session.cwd`、Codex `session_meta/turn_context.cwd`），
+  Git Bash `/d/...` 转 `D:/...`；只认父目录名为 `handoffs` 的 `.md`，排除 `README.md`。
+- 读卡当前全文（≤400KB UTF-8 字节，文件名须 `^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.md$`）PUT，body 带
+  `schema_version: experience-human-card/1`、`file_name`、`content`、`source_path`、`relation_hint`。
+- 幂等台账：spool 库表 `human_card_uploads(user_id, session_id, file_name, content_sha256)`；失败只写 trace
+  （kind=`experience_human_upload`）；扫描/上传任何异常 fail-open，不影响 session 上传结果。
+- 失败退避（hook 路径）：表 `human_card_failures` 按 (用户, Hub session, 文件名) 记连续失败次数，第 1 次失败后 1h、
+  第 2 次 6h、之后 24h 封顶内不重试（卡内容变了也照退避），成功清零；命中记 trace `outcome=skipped_backoff`。
+- 端点不可用全局短路：失败为 405、404 且无业务错误码（旧 Hub 未注册路由的默认 404；`RESOURCE_NOT_FOUND` 等业务 404 除外）、
+  或 `NETWORK_ERROR`（旧 Hub 对超 64KB 请求体直接 RST）时，表 `hook_flags` 记 `hub_human_card_unsupported_until`=1 小时，
+  期间所有人工卡都不发请求，每次 flush 只记一条 trace `outcome=skipped_unsupported`，不打 stderr。401/403/413/400/超时不触发。
+  任何一次上传成功即解除。`experience backfill`（人工显式执行）不受退避与短路限制，失败把 Hub 错误原样打到 stderr。
+- 旧 Hub 提示：`experience get`（404 仍 exit 0 输出「该会话没有流程吸收卡」）、`experience scan`、`backfill` 遇到
+  路由不存在（同上判定）时 stderr 追加「服务端尚未部署流程吸收卡接口（需要 memory-hub ≥ 4e12caf）」。
+  flush 结果仅在有卡时多一个 `human_cards` 计数。
+
+**存量回填** `experience backfill --dir <handoffs> [--dry-run] [--json] [--root source=dir …]`：扫描
+`~/.claude/projects`（跳过 `subagents/`）、`~/.pi/agent/sessions`、`~/.codex/sessions`，按同一套规则反查写卡会话；
+Hub id 优先取本机 spool 里该 transcript 最近一次入队的 session_id，否则按 cwd 派生。每张卡按「强证据 Write 最早
+→ 其他强证据 → 弱证据」排序，第一位为 author。非 dry-run 时 author 先 PUT（hint=author），其余一律 hint=editor
+（Hub 的 `sessions.created_at` 是上传时间，不能让后上传的旧会话凭 hint 改判 author）。同名卡写在其他目录的只列出不上传；
+扫不到写入记录的卡单独列出不猜；frontmatter `session_id` 与反查结果是否一致一并显示。
+
+**补卡扫描（admin）** `experience scan --days 7 [--before ISO] [--mode missing|stale|all] [--dry-run] [--wait]`：
+`POST /v1/admin/session-experiences/scan`（`schema_version: experience-scan/1`），`--wait` 轮询
+`GET …/scan/{job_id}` 到 completed/failed，进度打 stderr，结束打印任务 JSON 与 `next_before`。
 
 ## 完整写入流程（顺序固定）
 

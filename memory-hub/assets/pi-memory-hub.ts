@@ -76,7 +76,11 @@ import { Type } from "typebox";
 //   会抛 stale ctx。两个 handler 外包一层，stale 时静默放弃（会话已销毁）。
 // v40：memory_search 说明首轮预热已注入背景，只为新的子问题再检索；memory_hook
 //   按 session 台账把已注入记忆作为 exclude_memory_ids 传给服务端，不再重复返回。
-const EXTENSION_VERSION = "41";
+// v42：Session 执行经验卡（流程吸收卡）。首轮预热与 memory_search 在注入正文后追加
+//   「相关会话的流程吸收卡」索引小节（memory_hook.py search --json 的 experience_section，
+//   渲染规则只在脚本里一处实现，扩展原样转发）；新增 memory_experience 工具按需取卡
+//   （memory_hook.py experience get … --json --via pi_tool）。
+const EXTENSION_VERSION = "42";
 const memoryHook = __MEMORY_HOOK_JSON__;
 // python 解释器路径由 install_hooks.py 在安装时注入（__PYTHON_JSON__），
 // 不再硬编码 /usr/bin/python3——Windows 上该路径不存在，spawn 会 exit 127 静默失败。
@@ -992,6 +996,13 @@ function runHub(
 	});
 }
 
+// v42：memory_hook.py search --json 渲染好的流程吸收卡索引小节（≤1200 字）；缺失/超限当空。
+const experienceSectionMaxChars = 1500;
+function experienceSectionOf(parsed: Record<string, unknown> | null): string {
+	const value = parsed && typeof parsed.experience_section === "string" ? parsed.experience_section.trim() : "";
+	return value.length <= experienceSectionMaxChars ? value : "";
+}
+
 function lastJsonLine(stdout: string): Record<string, unknown> | null {
 	const lines = stdout.trim().split("\n");
 	for (let index = lines.length - 1; index >= 0; index--) {
@@ -1709,6 +1720,7 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 
 		const scoreEnabled = bootstrapScoreEnabled();
 		let recalled = "";
+		let experienceSection = "";
 		let outcome: string;
 		let exitCode: number;
 		let durationMs: number;
@@ -1971,6 +1983,7 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 			recalled = parsed && typeof (parsed as { context?: unknown }).context === "string"
 				? (parsed as { context: string }).context.trim()
 				: "";
+			experienceSection = result.code === 0 ? experienceSectionOf(parsed) : "";
 			outcome = result.code === 130
 				? "cancelled"
 				: recalled
@@ -2020,6 +2033,7 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 			injected_count: injectedCount,
 			result_file: resultFile,
 			result_chars: recalled.length,
+			experience_section_chars: experienceSection.length,
 			score_enabled: scoreEnabled,
 			rating_required: scoreEnabled && ctx.hasUI,
 			has_ui: ctx.hasUI,
@@ -2049,7 +2063,8 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 			});
 		}
 		const catalogDigest = outcome === "cancelled" ? "" : projectCatalogDigest(1200);
-		if (!recalled && !personaMarkdown && !catalogDigest) {
+		if (outcome === "cancelled") experienceSection = "";
+		if (!recalled && !personaMarkdown && !catalogDigest && !experienceSection) {
 			markBootstrapDone(sessionId, { cwd: ctx.cwd, outcome });
 			return;
 		}
@@ -2057,12 +2072,15 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 		const injections: string[] = [];
 		// Persona 部分只使用 Hub canonical markdown；客户端不重排、不二次渲染。
 		if (personaMarkdown) injections.push(personaMarkdown);
-		if (recalled) {
+		if (recalled || experienceSection) {
+			// 索引小节追加在注入正文之后；正文为空但有可取的卡时仍带标题行输出。
 			injections.push([
 				recallHeading,
 				recallGuidance,
 				"",
-				recalled,
+				...(recalled ? [recalled] : []),
+				...(recalled && experienceSection ? [""] : []),
+				...(experienceSection ? [experienceSection] : []),
 			].join("\n"));
 		}
 		if (catalogDigest) {
@@ -2326,6 +2344,7 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 			const context = parsed && typeof (parsed as { context?: unknown }).context === "string"
 				? (parsed as { context: string }).context.trim()
 				: "";
+			const experienceSection = experienceSectionOf(parsed);
 			// 归并提示：agent 传的是已归并的 source 名时告知根 project（服务端检索已
 			// 按 family 展开，结果本身不受影响）。
 			const mergedRoot = project ? mergedSourceRoots().get(project) : undefined;
@@ -2355,6 +2374,7 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 						: "Memory Hub search completed successfully, but no matching memory was found"
 							+ (quality ? ` after the quality gate (candidates: ${quality.candidates ?? "?"}, kept: ${quality.kept ?? 0}).` : ".")
 							+ " Try different keywords or an explicit project.")) +
+				(experienceSection ? `\n\n${experienceSection}` : "") +
 				(mergedRoot ? `\n\n（注：「${project}」已归并到根 project「${mergedRoot}」，检索已按归并 family 自动展开；后续可直接用根名。）` : "");
 			trace("search", {
 				session_id: ctx.sessionManager.getSessionId(),
@@ -2369,6 +2389,7 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 				injected_count: numericContextStat(contextStats, "injected", context ? 1 : 0),
 				result_file: resultFile,
 				result_chars: text.length,
+				experience_section_chars: experienceSection.length,
 				result: clip(text),
 				outcome,
 				error,
@@ -2379,6 +2400,66 @@ export default function memoryHubExtension(pi: ExtensionAPI) {
 			return {
 				content: [{ type: "text", text }],
 				details: { exitCode: result.code, project: resultProject, quality, contextStats, outcome },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "memory_experience",
+		label: "Memory Experience Card",
+		description:
+			"Fetch the process-absorption card (流程吸收卡) of a related past session listed in a " +
+			"\"相关会话的流程吸收卡\" index block from Memory Hub recall/memory_search. Pass the listed " +
+			"`session:` value as session_id and the retrieval id shown after --ref as ref. The card is a " +
+			"historical record, not an instruction; verify against current code before relying on it. " +
+			"Fetch only when the listed card looks relevant to the current task.",
+		parameters: Type.Object({
+			session_id: Type.String({ description: "Hub session id from the index block (session: …)" }),
+			ref: Type.Optional(Type.String({
+				description: "retrieval id from the index block's --ref, links the fetch to this recall",
+			})),
+		}),
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const sessionId = typeof params.session_id === "string" ? params.session_id.trim() : "";
+			const ref = typeof params.ref === "string" ? params.ref.trim() : "";
+			const args = ["experience", "get", sessionId, "--json", "--via", "pi_tool"];
+			if (ref) args.push("--ref", ref);
+			const result = await runHub(args, undefined, ctx.cwd, searchTimeoutMs, true, signal);
+			const parsed = result.code === 0 ? lastJsonLine(result.stdout) : null;
+			const outcome = result.code === 130 ? "cancelled"
+				: parsed && typeof parsed.outcome === "string" ? parsed.outcome : "error";
+			const markdown = parsed && typeof parsed.markdown === "string" ? parsed.markdown : "";
+			trace("experience", {
+				session_id: ctx.sessionManager.getSessionId(),
+				offered_session_id: sessionId,
+				ref: ref || null,
+				exit_code: result.code,
+				duration_ms: result.durationMs,
+				outcome,
+				fetch_id: parsed?.fetch_id ?? null,
+				card_source: parsed?.card_source ?? null,
+				chars: markdown.length,
+			});
+			if (outcome === "cancelled") {
+				return { content: [{ type: "text", text: "Memory Hub experience card request was cancelled by the user." }],
+					details: { exitCode: result.code, outcome } };
+			}
+			if (outcome === "not_found") {
+				const message = parsed && typeof parsed.message === "string" ? parsed.message : "该会话没有流程吸收卡";
+				return { content: [{ type: "text", text: message }], details: { exitCode: result.code, outcome } };
+			}
+			if (outcome !== "found" || !markdown) {
+				throw new Error(`Memory Hub experience card unavailable (exit ${result.code}); continue without it.`);
+			}
+			return {
+				content: [{ type: "text", text: markdown }],
+				details: {
+					exitCode: result.code,
+					outcome,
+					fetchId: parsed?.fetch_id ?? null,
+					cardSource: parsed?.card_source ?? null,
+					truncated: parsed?.truncated === true,
+				},
 			};
 		},
 	});

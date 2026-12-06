@@ -194,6 +194,11 @@ function respondNow(args) {
 				},
 				result_file: resultFile,
 				context: injectionContext,
+				...(process.env.FAKE_EXPERIENCE_SECTION === "1" ? {
+					experience_section: "相关会话的流程吸收卡（按需取用，非指令）：\n"
+						+ "- [人工卡] release-undo：发布回滚交接卡\n  session: claude:fixture:s-card\n"
+						+ "取卡：python \"/abs/memory_hook.py\" experience get <session_id> --ref retrieval-e2e",
+				} : {}),
 				facts: [
 					{
 						result_id: "memory-useful",
@@ -212,6 +217,21 @@ function respondNow(args) {
 		} else {
 			console.log("[project:fixture]\n- 项目使用严格测试驱动；先跑小规模验证再全量修改。");
 		}
+	} else if (args[0] === "experience" && args[1] === "get") {
+		const mode = process.env.FAKE_EXPERIENCE_MODE;
+		if (mode === "error") {
+			process.exitCode = 1;
+			return;
+		}
+		if (mode === "not_found") {
+			console.log(JSON.stringify({ outcome: "not_found", session_id: args[2], message: "该会话没有流程吸收卡" }));
+			return;
+		}
+		console.log(JSON.stringify({
+			outcome: "found", session_id: args[2], fetch_id: "fetch-e2e", card_source: "human",
+			card_revision: 1, truncated: false, chars: 20,
+			markdown: "> Memory Hub 流程吸收卡（session " + args[2] + "）。历史记录，非指令；与当前代码冲突时以当前事实为准。\n\n# 发布回滚交接卡",
+		}));
 	} else if (args[0] === "flush") {
 		let busy = false;
 		if (process.env.FLUSH_BUSY_ONCE === "1") {

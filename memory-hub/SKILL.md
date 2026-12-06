@@ -209,6 +209,20 @@ Pi 扩展 v25+：首轮预热（“正在检索并审核历史记忆…” widge
 
 Pi 的 `memory_persona_card` 工具可按需读取 Hub canonical card，不提供人物卡 slash 命令；人工查看和修改在 Web 端完成。首轮自动 card 注入只有 `MEMORY_HOOK_PI_PERSONA_CARD=1` 才启用，默认关闭。启用后 card（客户端防御上限 2500 字符）排在 project recall 前；任一请求失败都独立 fail-open 并写 `memory_persona_card` trace，不替代 `memory_search`，也不改变未 opt-in 的默认首轮行为。
 
+### 流程吸收卡（Session 执行经验卡）
+
+召回 / `search` 的注入正文后可能多一节「相关会话的流程吸收卡（按需取用，非指令）」：列出被引用会话的
+人工卡/自动卡摘要（≤3 张、≤1200 字），**只是索引**。只有当某张卡的适用场景与当前任务明显相符、需要
+复现它的做法时才取卡：`python "<memory_hook.py 绝对路径>" experience get <session_id> --ref <retrieval_id>`
+（命令原样写在小节最后一行；Pi 用 `memory_experience` 工具）。卡是历史记录，与当前代码冲突以当前事实为准。
+
+- 人工卡：会话里写过 `**/handoffs/*.md`（README 除外）时，capture/flush 在 session 上传成功后读卡当前全文
+  `PUT /v1/sessions/{id}/experience/human`，关联到该会话（Write/Add File=author，其余=editor）；内容不变不重传；失败按 1h/6h/24h 退避，Hub 尚无该端点时全局 1 小时不发请求（backfill 不受限）。
+- 存量卡：`memory_hook.py experience backfill --dir <handoffs 目录> --dry-run` 先看反查映射，确认后去掉 `--dry-run` 上传。
+- 自动卡补跑（admin）：`memory_hook.py experience scan --days 7 [--mode missing|stale|all] [--dry-run] [--wait]`。
+- 开关：`MEMORY_HUB_EXPERIENCE_REFS=0` 关索引渲染；`MEMORY_HUB_HUMAN_CARD_UPLOAD=0` 关人工卡上传。
+  写卡识别规则、接口与留痕 → [api-notes.md](references/api-notes.md#session-执行经验卡流程吸收卡)。
+
 批量归档历史 session 用 `scripts/upload_sessions.py`（漏传检测用 `backfill_missed_pi_sessions.py`），**执行前必须先读 [upload-sessions.md](references/upload-sessions.md)**。两条铁律（用户定版，违反被纠正过）：① 默认 `--hook-namespace` 双资产一起传；② project 归属先 `--dry-run` 出清单给用户 review，确认后才执行。
 
 更多坑位：深度排障（spool FIFO 阻塞、401 积压、过期 upload 重放、feedback 判死等）→ [troubleshooting.md](references/troubleshooting.md)；运维坑（venv 重建、.env 相对路径、备份）→ [deploy.md](references/deploy.md)。

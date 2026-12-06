@@ -194,6 +194,43 @@ try {
 		assert.equal(success.details.outcome, "injected");
 		assert.equal(traceEntries("search").at(-1).retrieval.retrieval_id, "retrieval-e2e");
 		console.log(JSON.stringify({ ok: true, mode: "search-diagnostics" }));
+	} else if (process.env.EXPERIENCE_CARD === "1") {
+		// v42：首轮注入追加流程吸收卡索引；memory_experience 工具按需取卡。
+		assert.ok(tools.has("memory_experience"), "extension must register memory_experience");
+		await handlers.get("session_start")({}, ctx);
+		const firstStart = await handlers.get("before_agent_start")(
+			{ prompt: "experience card test", systemPrompt: "base-system" },
+			ctx,
+		);
+		const injected = firstStart.message.content;
+		assert.match(injected, /严格测试驱动/);
+		assert.ok(
+			injected.indexOf("严格测试驱动") < injected.indexOf("相关会话的流程吸收卡（按需取用，非指令）："),
+			"index section must follow the recall body",
+		);
+		assert.match(injected, /session: claude:fixture:s-card/);
+		const searchResult = await tools.get("memory_search").execute("s", { query: "release" }, undefined, undefined, ctx);
+		assert.match(searchResult.content[0].text, /严格测试驱动[\s\S]*相关会话的流程吸收卡/);
+		const tool = tools.get("memory_experience");
+		const found = await tool.execute("x", { session_id: "claude:fixture:s-card", ref: "retrieval-e2e" },
+			undefined, undefined, ctx);
+		assert.match(found.content[0].text, /^> Memory Hub 流程吸收卡/);
+		assert.match(found.content[0].text, /# 发布回滚交接卡/);
+		assert.equal(found.details.fetchId, "fetch-e2e");
+		assert.deepEqual(hookCalls("experience").at(-1).argv,
+			["experience", "get", "claude:fixture:s-card", "--json", "--via", "pi_tool", "--ref", "retrieval-e2e"]);
+		process.env.FAKE_EXPERIENCE_MODE = "not_found";
+		const missing = await tool.execute("y", { session_id: "claude:fixture:none" }, undefined, undefined, ctx);
+		assert.equal(missing.content[0].text, "该会话没有流程吸收卡");
+		assert.equal(missing.details.outcome, "not_found");
+		assert.deepEqual(hookCalls("experience").at(-1).argv,
+			["experience", "get", "claude:fixture:none", "--json", "--via", "pi_tool"]);
+		process.env.FAKE_EXPERIENCE_MODE = "error";
+		await assert.rejects(tool.execute("z", { session_id: "claude:fixture:s-card" }, undefined, undefined, ctx),
+			/experience card unavailable/);
+		delete process.env.FAKE_EXPERIENCE_MODE;
+		assert.deepEqual(traceEntries("experience").map((entry) => entry.outcome), ["found", "not_found", "error"]);
+		console.log(JSON.stringify({ ok: true, mode: "experience-card" }));
 	} else if (personaManualMode) {
 		// Default-off only governs automatic first-turn injection.
 		await handlers.get("session_start")({}, ctx);
