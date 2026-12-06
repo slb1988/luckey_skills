@@ -71,6 +71,11 @@ def cmd_dispatch(a):
         args += ["--terminal", a.terminal]
     else:
         args += ["--agent", a.agent]
+        # 模型/推理强度只对新起的 agent 终端有效（Orca 拒绝与 --terminal 组合）
+        if a.model:
+            args += ["--model", a.model]
+            if a.effort:
+                args += ["--effort", a.effort]
     if a.task:
         args += ["--task", a.task]
     if a.retry_of:
@@ -415,6 +420,8 @@ def main():
     d.add_argument("--agent", default="pi", choices=["pi", "codex", "claude"])
     d.add_argument("--terminal"); d.add_argument("--task"); d.add_argument("--retry-of")
     d.add_argument("--run")
+    d.add_argument("--model", help="新起 agent 终端的模型 id（如 claude-opus-5-5）；与 --terminal 不可同用")
+    d.add_argument("--effort", help="推理强度，需同时给 --model")
     d.set_defaults(fn=cmd_dispatch)
     w = sub.add_parser("wait", help="check --wait 滤心跳，整批原文输出，不自动 ack")
     w.add_argument("--timeout-ms", type=int, default=900000)

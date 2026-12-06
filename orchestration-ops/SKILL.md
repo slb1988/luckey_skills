@@ -49,13 +49,14 @@ memory-hub 的 `no-recall` 标记是全文正则、任意位置生效（agent-in
 脚本：`<skill 目录>/orca_coordinator.py`（Python 单文件，stdlib）。
 
 ```bash
-python <skill目录>/orca_coordinator.py dispatch --worktree "path:D:\work\..." --spec-file <spec.txt> [--agent pi|codex] [--terminal term_x | --task task_x --retry-of ctx_x] [--run run_x]
+python <skill目录>/orca_coordinator.py dispatch --worktree "path:D:\work\..." --spec-file <spec.txt> [--agent pi|codex|claude] [--model <id> [--effort <level>]] [--terminal term_x | --task task_x --retry-of ctx_x] [--run run_x]
 python <skill目录>/orca_coordinator.py wait [--timeout-ms 900000]   # 滤心跳、整批原文、不自动 ack
 python <skill目录>/orca_coordinator.py ack <deliveryId>              # 整批处理完后显式 ack
 python <skill目录>/orca_coordinator.py settle <ctx_x> --mode reuse|retain|release [--force]
 python <skill目录>/orca_coordinator.py usage <run_id> [--objective "..."] [--coordinator-session <path>]
 ```
 
+- `--model` / `--effort` 只在新起 agent 终端时生效（如 `--agent claude --model claude-opus-5-5`），复用 `--terminal` 时 Orca 会拒绝；用户点名模型才传。
 - `dispatch` 只启动不阻塞（扇出：先全部 dispatch 再统一 wait）；receipt 与 spec 存
   `~/.orca-coordinator/runs/<run_id>/`。
 - `wait` 输出整批 Delivery 原文；批次里每条消息处理完才 `ack`。
