@@ -1,7 +1,39 @@
 {
   "schema_version": 1,
-  "verified_at": "2026-11-26T07:13:28Z",
+  "verified_at": "2026-12-07T09:09:53Z",
   "latest_scoped_forward_sync": {
+    "snapshot_id": "as-engine-forward-505fh2_y",
+    "verified_at": "2026-12-07T09:09:53Z",
+    "direction": "maindev_to_unrealengine_angelscript",
+    "status": "validated_pending",
+    "scope": "Engine/Plugins/Angelscript only. No GAS or ProjectM payload.",
+    "source_primary_latest_submitted_cl": 158074,
+    "source_primary_latest_sunlaibing_cl": 158074,
+    "source_previous_scoped_submitted_cl": 153471,
+    "target_git_head_before_and_after": "5056f3b6de67dc227585bdc043a5de79f59758a9",
+    "target_git_commit_containing_sync": null,
+    "manifest": "forward-sync-158074-manifest.json",
+    "manifest_sha256_lf": "6bd88217e67f075d13053710798b5d7fb0c88bacaf0a90c4c2811818d6d9b1d7",
+    "pending_files": {
+      "modify": 3,
+      "add": 0,
+      "delete": 0
+    },
+    "supplemental_untracked_report": "docs/angelscript/forward-sync-158074.md",
+    "summary": "Merged the two CL 158074 plugin deltas (hot-reload dependency scheduling and troubleshooting) and added a Git-side SKILL navigation entry without replacing target-specific content.",
+    "validation": {
+      "build": "last_successful_build",
+      "git_diff_check": 0,
+      "all_file_records_verified": 446,
+      "source_live_md5_verified": 393,
+      "thirdparty_live": 83,
+      "existing_target_only_paths_preserved": 5,
+      "runtime_hot_reload_regression": "not run; project-only test excluded"
+    },
+    "dispatch": "ctx_2894b8625117",
+    "cursor_policy": "Validated scoped submitted increment in the Git worktree, not a containing Git commit. Revalidate the pending hashes next time; comparison_baseline remains historical and ProjectM/reverse cursors were not advanced."
+  },
+  "historical_scoped_forward_sync_153471": {
     "snapshot_id": "as-forward-87a01b4eb0ea",
     "verified_at": "2026-11-26T06:51:38.691174+00:00",
     "direction": "maindev_to_unrealengine_angelscript",
@@ -25,7 +57,7 @@
     },
     "summary": "Merged async lowering / native await gate, StaticJIT suffix allocation, bytecode label lookup and corresponding documentation without erasing target-specific code.",
     "validation": {
-      "build": "last_successful_build",
+      "build": "historical_build_for_forward_153471",
       "git_diff_check": 0,
       "as_tests_changed": false,
       "as_tests_run": false
@@ -660,6 +692,24 @@
     }
   },
   "last_successful_build": {
+    "snapshot_id": "as-engine-forward-505fh2_y",
+    "target_workspace": "unrealengine-angelscript",
+    "target": "UnrealEditor",
+    "platform": "Win64",
+    "configuration": "Development",
+    "kind": "actual_compile_and_link",
+    "action_total": 8888,
+    "exit_code": 0,
+    "result": "Succeeded",
+    "total_seconds": 781.82,
+    "log_root": "worker OS temporary directory",
+    "log_relative_path": "as-engine-forward-505fh2_y/build-stdout.log",
+    "log_sha256": "5ad623c962ca5ccaac1935f816e1cbc530fadffebd98a4534ea1353b5f46bf57",
+    "ubt_log_relative_path": "as-engine-forward-505fh2_y/UnrealBuildTool-Log.txt",
+    "ubt_log_sha256": "75c46e9bfe0d54d26f665edb76eefd12ef078cdb2747e559a445c65e66ed47e3",
+    "relation_to_checkpoint": "Build of the validated pending Engine worktree on 5056f3b6de67dc227585bdc043a5de79f59758a9, not of an unmodified Git commit."
+  },
+  "historical_build_for_forward_153471": {
     "snapshot_id": "as-forward-87a01b4eb0ea",
     "target_workspace": "unrealengine-angelscript",
     "target": "UnrealEditor",
