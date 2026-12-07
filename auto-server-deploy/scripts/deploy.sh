@@ -34,6 +34,13 @@ echo "============================================"
 [ -f /etc/environment ] && set -a && . /etc/environment && set +a
 export PATH="$HOME/.npm-global/bin:$HOME/.local/share/pnpm:$PATH"
 export FEISHU_ASSISTANT_PI_BIN="${FEISHU_ASSISTANT_PI_BIN:-$HOME/.local/share/pnpm/pi}"
+# SKILL_SELECTOR_LLM_API_KEY：技能选择器调 192.168.2.13:8600 网关的凭据（2026-12-04 注册）。
+# 曾只写 ~/.profile → 非登录 shell 部署时丢失；且旧值 sk-5f34...（DeepSeek 官方格式）
+# 不是网关 ik_ 虚拟 key，网关全量 401（11-24 起被结果缓存掩盖）。
+# 现值为网关专用 key pyautomation-skill-selector（id=249，可随时吊销/换发）。
+# /etc/environment 为 root 所有不便改，按 skill 规则注册在此处（depot 之外，p4 sync 永不覆盖）；
+# ${VAR:-默认} 写法保留 /etc/environment 未来覆盖的能力。
+export SKILL_SELECTOR_LLM_API_KEY="${SKILL_SELECTOR_LLM_API_KEY:-ik_K8anPgrZ4cB62TDsnbXuO32DOb93Pz8H19-2tP66}"
 
 # ========== 后端 ==========
 echo ""

@@ -86,6 +86,8 @@ argument-options: |
 | backend `server/config/*.py` | 会覆盖 ❌ | 全部在 depot 中 |
 
 > 已注册实例：B5 启动前 `export AI_REVIEW_P4USER=AutoServer AI_REVIEW_P4PASSWD=...`（AI Review 专用账号与业务 P4 账号 CyanCookCI 分离）。
+> 已注册实例：脚本环境段 `export SKILL_SELECTOR_LLM_API_KEY=ik_K8an...`（网关专用虚拟 key `pyautomation-skill-selector`/id=249，2026-12-04）。
+> ⚠️ 教训：旧值 `sk-5f34...`（DeepSeek 官方格式）不是网关 ik_ 虚拟 key，全部 401；且接口在 LLM 失败时降级返回 `status=ok`+空列表，**验证必须查 `.logs/skills-select.jsonl` 的 `llm_error`/`llm_usage`，不能只看 HTTP 响应**。`~/.profile` 同名变量在登录 shell 下会优先于脚本默认值（`${VAR:-...}`），改 key 要两处同步。
 > `p4 sync` 会跳过本工作区 opened-for-edit 的文件——本地打开未提交的修改不会被覆盖。
 
 ## 配置选择与 AI_REVIEW 环境变量链

@@ -39,6 +39,8 @@ build-api-proxy 把全团队所有经网关的 LLM 请求**完整留档**（含�
 
 ### 1. 选日期并确认可蒸
 
+> **2026-11-16 起存储改为分片双模**：元数据在 `history-meta.db`，正文按 UTC 日在 `history-body/<YYYY-MM-DD>.db`；单体 `history.db`（238GB）已冻结只用于 ≤11-15 老日期。查完整率时新日期直接查当日分片（片内即当日全部行）。distill_extract.py 已自动适配（分片存在则优先）。
+
 ```bash
 docker exec -i build-api-proxy python3 << 'EOF'
 import sqlite3

@@ -27,14 +27,22 @@ def first_user_text(b):
     return ''
 
 
-c = sqlite3.connect('/app/data/history.db')
+# 存储双模：2026-11-16 起网关改为分片存储（meta 在 history-meta.db，正文按天在
+# history-body/<DAY>.db）；老日期仍在单体 history.db。优先用当日分片，查不到回退单体。
+SHARD = f'/app/data/history-body/{DAY}.db'
+if os.path.exists(SHARD):
+    DB, TS_WHERE, TS_PARAM = SHARD, '', ()          # 分片内即当日全部行
+else:
+    DB, TS_WHERE, TS_PARAM = '/app/data/history.db', 'ts LIKE ? AND ', (DAY + '%',)
+
+c = sqlite3.connect(DB)
 
 # pass 1: 按 (key, session_id) 去重取最长快照；可选关键词过滤
 best = {}  # session_key -> (request_id, n_msgs, key_name, ts, first_hash)
 scanned = matched = 0
 cur = c.execute(
         "SELECT request_id, key_name, ts, request_body FROM request_history "
-        "WHERE ts LIKE ? AND LENGTH(COALESCE(request_body,''))>10", (DAY + '%',))
+        f"WHERE {TS_WHERE}LENGTH(COALESCE(request_body,''))>10", TS_PARAM)
 # 分块读取 + 显式释放：全量正文 4-12GB，容器内整轮扫易被 OOM kill（exit 137），
 # 被 kill 后产物不完整（历史上曾因此漏抽 8 个有正文的 key）
 while True:
