@@ -36,20 +36,20 @@
 从 Skill 目录运行 `python3 scripts/annotations.py check`（Windows 也可用 `py -3`）。输出逐个列出以下目标，无写入：
 
 - VS Code Stable 默认 Profile：macOS 为 `~/Library/Application Support/Code/User/keybindings.json`，Windows 为 `%APPDATA%\Code\User\keybindings.json`。有多个候选时不要选第一个。用户确认默认 Profile 才传 `--default-profile`；指定某个 Profile、便携版或自定义 user-data-dir 时，先在该 Profile 打开 **Preferences: Open Keyboard Shortcuts (JSON)** 确定实际文件，把绝对路径传给 `--keybindings "…/keybindings.json"`。所有后续调用保持同一选择。
-- Codex：`CODEX_HOME` 或当前用户的 `.codex` 下的 `AGENTS.md`；Claude Code：`CLAUDE_CONFIG_DIR` 或当前用户的 `.claude` 下的 `CLAUDE.md`。根据实际存在的配置目录判断宿主；优先级更高的 Codex 全局 override 有内容时报告，不偷偷改 override。
-- JSONC 中已有相同绑定、Markdown 中已有规范节，均视为就绪，即使并非本 Skill 安装。不能证明互不重叠的同键绑定、同名自定义节、损坏的标记或无法可靠解析的文件视为冲突。
+- Codex：`CODEX_HOME` 或当前用户的 `.codex` 下的 `AGENTS.md`；Claude Code：`CLAUDE_CONFIG_DIR` 或当前用户的 `.claude` 下的 `CLAUDE.md`；Antigravity：当前用户的 `.gemini/config/rules/markdown-annotations.md`（带 `trigger: glob`、`globs: "*.md, **/*.md"` frontmatter 的独立规则文件，按需加载、不占全局常驻规则预算）。根据实际存在的配置目录判断宿主（Antigravity 检查 `~/.gemini/config`，`rules/` 目录仅在写入时按需创建）；优先级更高的 Codex 全局 override 有内容时报告，不偷偷改 override。
+- JSONC 中已有相同绑定、Markdown 中已有规范节、Antigravity 规则文件与规范一致，均视为就绪，即使并非本 Skill 安装。不能证明互不重叠的同键绑定、同名自定义节、已存在的非托管 Antigravity 规则文件、损坏的标记或无法可靠解析的文件视为冲突。
 
 ## 安装
 
-明确应用且预检无冲突时，运行同一脚本 `apply`。它只插入一个 JSONC 对象、追加一节 Markdown，或局部升级与上述旧版完全一致的节。只给实际新增/升级的片段附上所有权注释，便于日后区别于用户原有配置；现成的相同内容不补标记。保留注释、尾逗号、换行、无关快捷键和其他标题。不要用全文件格式化或强制覆盖绕过冲突。
+明确应用且预检无冲突时，运行同一脚本 `apply`。它只插入一个 JSONC 对象、追加一节 Markdown、局部升级与上述旧版完全一致的节，或为 Antigravity 创建独立的带 frontmatter 规则文件（归属注释放在 frontmatter 之后，避免破坏 YAML 解析）。只给实际新增/升级的片段附上所有权注释，便于日后区别于用户原有配置；现成的相同内容不补标记。保留注释、尾逗号、换行、无关快捷键和其他标题。不要用全文件格式化或强制覆盖绕过冲突。
 
 ## 验证
 
-重复 `check`，三个目标应为就绪或宿主不存在而跳过。实机可在一次性 Markdown 文稿选中文字按 macOS `⌥M` / Windows `Alt+M`，应展开同一片段；新模型会话中检查空意见保留手改、改意见落实、问意见只答，处理后清理实际标记，示例不变。文件检查与客户端实测分别报告。
+重复 `check`，四个目标应为就绪或宿主不存在而跳过。实机可在一次性 Markdown 文稿选中文字按 macOS `⌥M` / Windows `Alt+M`，应展开同一片段；新模型会话中检查空意见保留手改、改意见落实、问意见只答，处理后清理实际标记，示例不变。文件检查与客户端实测分别报告。
 
 ## 卸载
 
-明确要求后用 `scripts/annotations.py uninstall`（与安装用相同 Python 和路径参数）。只撤销仍与规范一致、有所有权标记的内容；升级的旧节恢复原文。原有等价配置不动，已手改的托管片段报冲突。保留文件本身和无关内容，再次卸载零写入。
+明确要求后用 `scripts/annotations.py uninstall`（与安装用相同 Python 和路径参数）。只撤销仍与规范一致、有所有权标记的内容：升级的旧节恢复原文，Antigravity 托管的独立规则文件删除文件本身（保留 `rules/` 目录和其他规则）。原有等价配置不动，已手改的托管片段报冲突。保留共享文件本身和无关内容，再次卸载零写入。
 
 ## 已知限制
 

@@ -1,6 +1,6 @@
 ---
 name: llm-env-init
-description: 初始化、迁移或检查当前用户的全局 LLM 开发环境。用户要在新机器复现配置、列出配置差异、应用或卸载 VS Code Markdown 批注 / Codex 与 Claude Code 规则 / Pi 提示词模板，或记录新的单项安装方法时使用。日常处理一篇有批注的文稿不触发。
+description: 初始化、迁移或检查当前用户的全局 LLM 开发环境。用户要在新机器复现配置、列出配置差异、应用或卸载 VS Code Markdown 批注 / Codex、Claude Code 与 Antigravity 规则 / Pi 提示词模板，或记录新的单项安装方法时使用。日常处理一篇有批注的文稿不触发。
 ---
 
 # 全局 LLM 环境初始化
@@ -9,7 +9,7 @@ description: 初始化、迁移或检查当前用户的全局 LLM 开发环境�
 
 ## 安装项（也是全量执行顺序）
 
-1. [markdown-annotations](references/markdown-annotations.md)：VS Code 选区快捷键和 Codex、Claude Code 两份用户批注规则。
+1. [markdown-annotations](references/markdown-annotations.md)：VS Code 选区快捷键和 Codex、Claude Code、Antigravity 三份用户批注规则。
 2. [prompt-templates](references/prompt-templates.md)：四个通用模板，Pi 和 Claude Code 的三个目录链接。
 
 只处理此表中选定的项。不知道项名时给出列表，不把任意目录里的 Markdown 当安装指令。

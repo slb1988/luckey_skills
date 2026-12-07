@@ -1,4 +1,4 @@
-"""Inspect or update only the three Markdown annotation targets (Python 3.9+)."""
+"""Inspect or update the four Markdown annotation targets (Python 3.9+)."""
 import argparse
 import codecs
 import json
@@ -13,6 +13,14 @@ from dataclasses import dataclass
 RECIPE = Path(__file__).resolve().parents[1] / 'references' / 'markdown-annotations.md'
 TAG = 'llm-env-init:markdown-annotations'
 STRING = r'"(?:[^"\\]|\\.)*"'
+DELETE = object()
+ANTIGRAVITY_FRONTMATTER = (
+    '---\n'
+    'trigger: glob\n'
+    'globs: "*.md, **/*.md"\n'
+    'description: "处理 Markdown 稿件中的 {==原文==}{>>改：/问：<<} 批注规则"\n'
+    '---\n'
+)
 
 
 class Conflict(ValueError):
@@ -145,6 +153,26 @@ def rule_edit(text, action, current, legacy, nl):
     return '追加批注节及归属注释', text + block('add' + str(gap))
 
 
+def antigravity_rule_edit(text, action, current, nl):
+    fm = ANTIGRAVITY_FRONTMATTER.replace('\n', nl)
+    body = current.replace('\n', nl)
+    plain = fm + nl + body + nl
+    managed = fm + nl + '<!-- ' + TAG + ' file -->' + nl + body + nl + '<!-- ' + TAG + ' end -->' + nl
+    if TAG in text:
+        if text == managed:
+            if action == 'uninstall':
+                return '删除托管规则文件', DELETE
+            return '已就绪', None
+        raise Conflict('托管规则文件被修改，不替换或删除')
+    if action == 'uninstall':
+        return '非本项添加或已卸载，保留', None
+    if not text:
+        return '创建规则文件及归属注释', managed
+    if text == plain:
+        return '已就绪', None
+    raise Conflict('规则文件已存在且非本项托管')
+
+
 def default_keys(platform, home, appdata):
     if platform == 'darwin':
         return home / 'Library/Application Support/Code/User/keybindings.json'
@@ -158,7 +186,7 @@ class Change:
     name: str
     path: Path
     before: object
-    after: bytes
+    after: object
 
 
 def existing(path):
@@ -174,6 +202,13 @@ def existing(path):
 def save(c):
     if existing(c.path) != c.before:
         raise Conflict('检查后文件已变化，请重新列计划')
+    if c.after is DELETE:
+        c.path.unlink()
+        if existing(c.path) is not None:
+            raise Conflict('删除后文件仍存在')
+        return
+    if not c.path.parent.exists():
+        c.path.parent.mkdir()
     # Prepare beside the target so a failed write cannot truncate the original.
     mode = stat.S_IMODE(c.path.stat().st_mode) if c.before is not None else None
     with tempfile.NamedTemporaryFile(dir=c.path.parent, delete=False) as fh:
@@ -197,22 +232,31 @@ def run(args):
     key = args.keybindings or default_keys(sys.platform, home, os.environ.get('APPDATA'))
     codex = Path(os.environ.get('CODEX_HOME') or home / '.codex')
     claude = Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude')
-    targets = [('VS Code', Path(key) if key else None), ('Codex', codex / 'AGENTS.md'), ('Claude Code', claude / 'CLAUDE.md')]
+    antigravity = home / '.gemini' / 'config'
+    targets = [
+        ('VS Code', Path(key) if key else None, None),
+        ('Codex', codex / 'AGENTS.md', codex),
+        ('Claude Code', claude / 'CLAUDE.md', claude),
+        ('Antigravity', antigravity / 'rules' / 'markdown-annotations.md', antigravity),
+    ]
     desired, current, legacy = spec()
     changes, blocked = [], False
-    for name, path in targets:
+    for name, path, host_dir in targets:
         try:
             if path is None:
                 raise Conflict('无已知默认路径；请指定 --keybindings')
             if not path.is_absolute() or (name == 'VS Code' and path.name != 'keybindings.json'):
                 raise Conflict('应指定绝对目标路径，快捷键文件名必须为 keybindings.json')
-            if (path.parent.is_symlink() or path.is_symlink()):
+            root_dir = host_dir if host_dir is not None else path.parent
+            if root_dir.is_symlink() or path.parent.is_symlink() or path.is_symlink():
                 raise Conflict('配置路径是链接，请确认实际目标')
-            if not path.parent.is_dir():
-                if (args.keybindings and name == 'VS Code') or path.parent.exists():
+            if not root_dir.is_dir():
+                if (args.keybindings and name == 'VS Code') or root_dir.exists():
                     raise Conflict('目标目录不存在或不是目录')
                 print(f'{name} | {path} | 未发现宿主配置目录，跳过')
                 continue
+            if path.parent != root_dir and path.parent.exists() and not path.parent.is_dir():
+                raise Conflict('目标目录不存在或不是目录')
             if name == 'VS Code' and not args.keybindings and not args.default_profile:
                 profiles = path.parent / 'profiles'
                 candidates = sorted(p / 'keybindings.json' for p in profiles.iterdir() if p.is_dir()) if profiles.is_dir() else []
@@ -234,10 +278,14 @@ def run(args):
                 msg, after = binding_edit(text, args.action, desired, nl)
                 if after is not None:
                     jsonc_array(after)
+            elif name == 'Antigravity':
+                msg, after = antigravity_rule_edit(text, args.action, current, nl)
             else:
                 msg, after = rule_edit(text, args.action, current, legacy, nl)
             print(f'{name} | {path} | {msg}')
-            if after is not None:
+            if after is DELETE:
+                changes.append(Change(name, path, before, DELETE))
+            elif after is not None:
                 changes.append(Change(name, path, before, bom + after.encode('utf-8')))
         except (ValueError, OSError) as exc:
             # Never echo arbitrary configuration values.
@@ -252,7 +300,7 @@ def run(args):
         return 0
     for change in changes:
         save(change)
-        print(f'已写入：{change.path}')
+        print(f'已删除：{change.path}' if change.after is DELETE else f'已写入：{change.path}')
     print(f'实际写入 {len(changes)}。')
     return 0
 

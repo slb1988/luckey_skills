@@ -41,8 +41,10 @@ class Fixture(unittest.TestCase):
                      else self.home / 'Library/Application Support/Code/User/keybindings.json')
         self.codex = self.home / '.codex/AGENTS.md'
         self.claude = self.home / '.claude/CLAUDE.md'
+        self.antigravity = self.home / '.gemini/config/rules/markdown-annotations.md'
         for p in (self.keys, self.codex, self.claude):
             p.parent.mkdir(parents=True)
+        self.antigravity.parent.parent.mkdir(parents=True)
         self.env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), APPDATA=str(appdata),
                         CODEX_HOME=str(self.codex.parent), CLAUDE_CONFIG_DIR=str(self.claude.parent),
                         PYTHONDONTWRITEBYTECODE='1')
@@ -61,7 +63,8 @@ class Fixture(unittest.TestCase):
 
     def test_check_no_write_and_platform_paths(self):
         before = snapshot(self.root)
-        self.assertIn('待改 3', self.md('check'))
+        self.assertIn('待改 4', self.md('check'))
+        self.assertFalse(self.antigravity.parent.exists())
         self.assertEqual(before, snapshot(self.root))
         self.assertEqual(ann.default_keys('darwin', self.home, None), self.home / 'Library/Application Support/Code/User/keybindings.json')
         path = ann.default_keys('win32', PureWindowsPath('C:/Users/test'), 'D:/Roaming Data')
@@ -85,17 +88,22 @@ class Fixture(unittest.TestCase):
         for p, data in zip((self.keys, self.codex, self.claude), (keys, codex, claude)):
             p.write_bytes(data)
         stamp = self.claude.stat().st_mtime_ns
-        self.assertIn('实际写入 2', self.md('apply'))
+        self.assertIn('实际写入 3', self.md('apply'))
         data, _ = ann.jsonc_array(self.keys.read_bytes().decode('utf-8-sig'))
         self.assertEqual(data[0], self.desired)
         self.assertIn(b'/* keep */', self.keys.read_bytes())
         self.assertIn(self.current.replace('\n', '\r\n').encode(), self.codex.read_bytes())
         self.assertEqual((self.claude.read_bytes(), self.claude.stat().st_mtime_ns), (claude, stamp))
+        ag_text = self.antigravity.read_text(encoding='utf-8')
+        self.assertTrue(ag_text.startswith('---\ntrigger: glob\nglobs: "*.md, **/*.md"\n'))
+        self.assertIn(self.current, ag_text)
         before = snapshot(self.root)
         self.assertIn('实际写入 0', self.md('apply'))
         self.assertEqual(snapshot(self.root), before)
         self.md('uninstall')
         self.assertEqual([p.read_bytes() for p in (self.keys, self.codex, self.claude)], [keys, codex, claude])
+        self.assertFalse(self.antigravity.exists())
+        self.assertTrue(self.antigravity.parent.is_dir())
         before = snapshot(self.root)
         self.md('uninstall')
         self.assertEqual(snapshot(self.root), before)
@@ -128,8 +136,30 @@ class Fixture(unittest.TestCase):
 
     def test_missing_host_not_created(self):
         self.codex.parent.rmdir()
+        self.antigravity.parent.parent.rmdir()
         self.assertIn('跳过', self.md('apply'))
         self.assertFalse(self.codex.parent.exists())
+        self.assertFalse(self.antigravity.parent.parent.exists())
+
+    def test_antigravity_unmanaged_and_modified_rules(self):
+        self.antigravity.parent.mkdir()
+        plain = ann.ANTIGRAVITY_FRONTMATTER + '\n' + self.current + '\n'
+        self.antigravity.write_text(plain, encoding='utf-8')
+        stamp = self.antigravity.stat().st_mtime_ns
+        self.md('apply')
+        self.assertEqual((self.antigravity.read_text(encoding='utf-8'), self.antigravity.stat().st_mtime_ns), (plain, stamp))
+        self.md('uninstall')
+        self.assertEqual(self.antigravity.read_text(encoding='utf-8'), plain)
+        self.antigravity.write_text('---\ntrigger: always_on\n---\n# custom\n', encoding='utf-8')
+        before = snapshot(self.root)
+        self.assertIn('非本项托管', self.md('apply', rc=2))
+        self.assertEqual(snapshot(self.root), before)
+        self.antigravity.unlink()
+        self.md('apply')
+        self.antigravity.write_text(self.antigravity.read_text(encoding='utf-8').replace('不必另等指令', '本地修改'), encoding='utf-8')
+        before = snapshot(self.root)
+        self.assertIn('托管规则文件被修改', self.md('uninstall', rc=2))
+        self.assertEqual(snapshot(self.root), before)
 
     @unittest.skipUnless(os.environ.get('LLM_ENV_INIT_FIXTURE_SOURCE') and shutil.which('node'), 'template source and Node required')
     def test_real_link_helper_with_isolated_home_and_repo(self):
