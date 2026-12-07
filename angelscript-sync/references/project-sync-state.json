@@ -1,5 +1,49 @@
 {
   "schema_version": 1,
+  "latest_plscriptasync_forward_sync": {
+    "snapshot_id": "project-plscriptasync-forward-158074-be4d9d0d71d9",
+    "verified_at": "2026-12-07T11:35:53Z",
+    "direction": "maindev_to_unrealengine_angelscript",
+    "status": "verified_no_delta_in_included_scope",
+    "scope": "Main/Plugins/PLScriptAsync -> ProjectM/Plugins/PLScriptAsync",
+    "source_latest_plugin_submitted_cl": 158074,
+    "source_latest_sunlaibing_submitted_cl": 158074,
+    "max_submitted_cl_among_included_records": 153471,
+    "target_git_head_before_and_after": "be4d9d0d71d98eef93da8f7c3368ed1b5c8156f9",
+    "target_git_worktree": "clean; existing commit checked, no new sync commit",
+    "manifest": "project-plscriptasync-forward-158074-manifest.json",
+    "counts": {
+      "present_verified": 51,
+      "historical_deletes_already_absent": 2,
+      "excluded_metadata_only": 1,
+      "added": 0,
+      "modified": 0,
+      "deleted": 0
+    },
+    "validation": {
+      "build": {
+        "target": "ProjectMEditor Win64 Development",
+        "result": "Succeeded",
+        "exit_code": 0,
+        "actions": 0,
+        "kind": "up_to_date_no_actions",
+        "log_root": "worker OS temporary directory",
+        "log": "as-plugin-forward-ywfukarf/build.log"
+      },
+      "tests": {
+        "selected": 3,
+        "executed": 3,
+        "passed": 3,
+        "failed": 0,
+        "process_exit_code": 0,
+        "runner_exit_code": 0,
+        "report": "ProjectM/Saved/Automation/plscriptasync-forward-158074/Report/index.json",
+        "log": "ProjectM/Saved/Automation/plscriptasync-forward-158074/Editor.log"
+      }
+    },
+    "cursor_policy": "Latest plugin CL is an observation, not a success cursor for the excluded test or all ProjectM. Correspondence applies only to the included files with their recorded exceptions; this run created no new target payload.",
+    "manifest_sha256_lf": "848a8ce6554b13b7c8f51ab1baf4194ac89167988d71add6f78bf45c905d58b8"
+  },
   "latest_scoped_forward_sync": {
     "snapshot_id": "as-forward-87a01b4eb0ea",
     "verified_at": "2026-11-26T06:51:38.691174+00:00",
