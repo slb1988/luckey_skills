@@ -35,14 +35,15 @@ builder 产物）。
 - Claude Code：`%USERPROFILE%\.claude\projects\<slug>\*.jsonl`（文件名即 session UUID）
 - Pi：`%USERPROFILE%\.pi\agent\sessions\<slug>\*.jsonl`（文件名 `<UTC时间戳>_<uuid>.jsonl`，单项目可积累上千个）
 - Codex：`%USERPROFILE%\.codex\sessions\`（递归子目录，单机可积累数百个、上百 MB）
+- Antigravity：`~/.gemini/{antigravity,antigravity-cli,antigravity-ide}/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`（Windows 为 `%USERPROFILE%\.gemini\...`；扫描自动跳过 `chunks/` 分片、已有 `transcript_full.jsonl` 时的 `transcript.jsonl`，并从只读 `conversation_summaries.db` 提取 `cwd`/标题及排除子代理会话）
 
 slug 方案各家不同：`E:\sununity` 在 Claude 是 `E--sununity`，在 Pi 是 `--E--sununity--`——定位时按
 `sessions/` 实际列表匹配，不要自行推算。
 
 ## 定时兜底 sweep（sweep_missed_sessions.py）
 
-`scripts/sweep_missed_sessions.py` 是本机（Windows，走 Hub API，不依赖 NAS SQLite）的漏传兜底：
-扫描三端 session 目录近 N 天文件（默认 10 天），按「本地文件 − spool completed − Hub 探测」
+`scripts/sweep_missed_sessions.py` 是本机（Windows / macOS，走 Hub API，不依赖 NAS SQLite）的漏传兜底：
+扫描四端（`pi,claude,codex,antigravity`）session 目录近 N 天文件（默认 10 天），按「本地文件 − spool completed − Hub 探测」
 三层比对定位缺口，逐个调 upload_sessions.py（`--hook-namespace` + `MEMORY_HUB_TITLE_LLM=0`）
 幂等补传。复用 memory_hook 的 project 派生口径；30 分钟内仍在写入的文件视为 live 跳过；
 spool 中 queued/retry 的本轮不碰（等 hook flush 自己完成）。

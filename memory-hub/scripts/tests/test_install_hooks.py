@@ -6,16 +6,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 from install_hooks import (
+    MEMORY_HOOK,
     PI_TEMPLATE,
     apply_machine_project,
+    check_antigravity_hooks,
     check_json_hooks,
     check_machine_project,
     check_pi_extension,
+    desired_antigravity_hooks,
     desired_hooks,
+    install_antigravity_hooks,
     install_json_hooks,
     install_machine_project,
     install_pi_extension,
     normalize_project,
+    parse_agents,
     pi_extension_version,
     resolve_machine_project,
 )
@@ -281,6 +286,72 @@ class InstallHooksTest(unittest.TestCase):
                 any("--no-flush" in error for error in errors),
                 errors,
             )
+
+    def test_antigravity_install_migrates_legacy_adapter_and_preserves_orca(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            path = home / ".gemini" / "config" / "hooks.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "orca-status": {
+                            "Stop": [
+                                {"type": "command", "command": "/bin/sh -c 'printf \"{}\\n\"'", "timeout": 10}
+                            ]
+                        },
+                        "luckey-claude-parity": {
+                            "PreInvocation": [
+                                {
+                                    "type": "command",
+                                    "command": "/usr/bin/python3 /old/.claude/hooks/antigravity/adapter.py memory-recall",
+                                    "timeout": 70,
+                                }
+                            ],
+                            "Stop": [
+                                {
+                                    "type": "command",
+                                    "command": "/usr/bin/python3 /old/.claude/hooks/antigravity/adapter.py memory-capture",
+                                    "timeout": 120,
+                                }
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(install_antigravity_hooks(path))
+            check = check_antigravity_hooks(path)
+            self.assertTrue(check["ok"], check)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn("orca-status", data)
+            self.assertNotIn("luckey-claude-parity", data)
+            self.assertIn("memory-hub", data)
+            self.assertIn("--source antigravity", data["memory-hub"]["PreInvocation"][0]["command"])
+            self.assertIn("--source antigravity", data["memory-hub"]["Stop"][0]["command"])
+            self.assertFalse(install_antigravity_hooks(path))
+            self.assertIn("antigravity", parse_agents("auto", home))
+
+    def test_antigravity_relative_mode_uses_portable_relative_script_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ws = Path(directory) / ".agent"
+            skills_link = ws / "skills" / "memory-hub"
+            skills_link.parent.mkdir(parents=True)
+            try:
+                skills_link.symlink_to(MEMORY_HOOK.parent.parent, target_is_directory=True)
+                expect_short_rel = True
+            except OSError:
+                expect_short_rel = False
+            hooks_path = ws / "hooks.json"
+            self.assertTrue(install_antigravity_hooks(hooks_path, relative=True))
+            check = check_antigravity_hooks(hooks_path)
+            self.assertTrue(check["ok"], check)
+            data = json.loads(hooks_path.read_text(encoding="utf-8"))
+            cmd = data["memory-hub"]["PreInvocation"][0]["command"]
+            if expect_short_rel:
+                self.assertIn("./skills/memory-hub/scripts/memory_hook.py", cmd)
+            hooks_def = desired_antigravity_hooks(hooks_path=hooks_path, relative=True)
+            self.assertEqual(data["memory-hub"], hooks_def)
 
 
 if __name__ == "__main__":

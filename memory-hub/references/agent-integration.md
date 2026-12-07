@@ -1,6 +1,6 @@
 # Agent 自动记忆集成（Hooks）
 
-Claude Code / Codex / Pi 三端共用独立应用 `scripts/memory_hook.py`。它不 import、调用或依赖
+Claude Code / Codex / Pi / Antigravity 四端共用独立应用 `scripts/memory_hook.py`。它不 import、调用或依赖
 Memory Hub 项目及其 venv，只使用 Python 标准库访问远端 HTTP API。
 
 > **本机（NAS）解释器路径**：这台机器没有 `/usr/bin/python3`，解释器在
@@ -25,8 +25,9 @@ sanitize 的唯一体积保护是逐条截断（hook 32KB / upload_sessions 4000
 
 ## 首轮自动召回（recall / bootstrap）
 
-**三端都有首轮自动召回**（2026-08-29 起）：Pi 走扩展 `before_agent_start`；Claude/Codex 走
-`UserPromptSubmit` hook → `memory_hook.py recall --source <agent>`。同一语义：首个有效用户任务 +
+**四端都有首轮自动召回**（2026-08-29 起，Antigravity 原生支持 2026-12 起）：Pi 走扩展 `before_agent_start`；Claude/Codex 走
+`UserPromptSubmit` hook → `memory_hook.py recall --source <agent>`；Antigravity 走 `PreInvocation` hook →
+`memory_hook.py recall --source antigravity`（输出 `injectSteps` `systemMessage`，无结果/重复时输出 `{}`）。同一语义：首个有效用户任务 +
 project hint 做一次 focused recall（limit=6、默认最多 4000 字符、120 秒故障上限）。纯寒暄/单独测试词
 在客户端本地跳过，不请求 Hub，也不消耗该 session 的召回机会；之后首个有效任务仍会召回。有效任务
 无论长短都保留原意，不再按字符数改写成通用项目背景。完成请求后每个 session 只查一次——recall 用
@@ -86,7 +87,8 @@ SKILL_DIR="<本 SKILL.md 所在目录的绝对路径>"
 ```
 
 必须将占位符替换为加载本 Skill 时获得的实际目录，不得相对当前工作目录猜测。`auto` 配置本机检测到的
-Claude Code、Codex、Pi；用户明确要求全部安装时改用 `--agents all`。不得手工拼装 Hook JSON。
+Claude Code、Codex、Pi、Antigravity；用户明确要求全部安装时改用 `--agents all`。需要为跨机器同步或工作区 `.agent/hooks.json`
+生成相对于 `hooks.json` 所在目录的相对脚本路径时，可额外传 `--relative`（及可选 `--antigravity-hooks-path`）。不得手工拼装 Hook JSON。
 install 同时会把 `MEMORY_HUB_API_KEY` 与解析后的 `MEMORY_HUB_URL` 一并持久化（保留已有值），所以生产环境应先 export key 再跑 install；要切换已有入口，先显式 export 新 URL。重装不会从身份标记块中抹掉 URL。
 
 > 全新机器无法自助生成 token：dashboard 的 `POST /api/v1/auth/tokens` 本身也要求
@@ -142,6 +144,7 @@ Windows 写入注册表 `HKCU\Environment` 并广播 `WM_SETTINGCHANGE`；POSIX 
   `recall` 子命令，2026-08-29 恢复：每 session 一次、fail-open、恒 exit 0）、Stop、SessionEnd。
 - Stop 每轮直接执行 `capture`，不得带 `--flush-limit 0`；SessionEnd 再提交最终幂等快照。
 - Codex 必须通过 app-server `hooks/list` 确认 3 个 handlers 均为 `trusted`，且没有 Memory Hub 相关 warning/error。
+- Antigravity（`~/.gemini/config/hooks.json` 顶层 `"memory-hub"` 具名组）必须包含扁平 `PreInvocation`（`recall --source antigravity`）与 `Stop`（`capture --source antigravity`）两个 handlers，保留 `"orca-status"` 等非托管组，并自动清理遗留 `hooks/antigravity/adapter.py` handler。`capture --source antigravity` 自动将紧凑版 `transcript.jsonl` 升级为同目录完整未截断版 `transcript_full.jsonl`（`source.format="antigravity-jsonl"`，`object_name="antigravity/<conversationId>.jsonl"`），并在 `terminationReason=="USER_CANCELED"` 或子代理会话时跳过归档。
 - Pi 全局扩展必须包含 `before_agent_start`、`agent_end`、`session_shutdown`；`before_agent_start` 在每个
   session 的首个有效任务按 cwd/project 阻塞执行一次精炼背景检索（默认 limit=6、最多 4000 字符、120 秒超时）；
   纯寒暄本地跳过且不消耗召回机会。无结果、报错或超时均 fail-open，且完成请求后本 session 不重试；`agent_end`

@@ -113,6 +113,7 @@ class RequesterSessionIdTest(unittest.TestCase):
     def test_explicit_session_id_with_source(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
             code, bodies, _ = self.run_search(
                 ["search", "q", "--project", "other", "--source", "pi", "--session-id", "s-1", "--json"])
         self.assertEqual(code, 0)
@@ -120,16 +121,22 @@ class RequesterSessionIdTest(unittest.TestCase):
         self.assertEqual(bodies[0]["requester_session_id"], "pi:cwd-project:s-1")
 
     def test_claude_env_fallback_and_absent(self):
-        _, bodies, _ = self.run_search(["search", "q", "--json"],
-                                       env={"CLAUDE_CODE_SESSION_ID": "abc-123"})
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+            _, bodies, _ = self.run_search(["search", "q", "--json"],
+                                           env={"CLAUDE_CODE_SESSION_ID": "abc-123"})
         self.assertEqual(bodies[0]["requester_session_id"], "claude:cwd-project:abc-123")
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
             _, bodies, _ = self.run_search(["search", "q", "--json"])
             self.assertNotIn("requester_session_id", bodies[0])
             # --session-id 但无法确定 source → 不带
             _, bodies, _ = self.run_search(["search", "q", "--json", "--session-id", "s-9"])
             self.assertNotIn("requester_session_id", bodies[0])
+            _, bodies, _ = self.run_search(["search", "q", "--json"],
+                                           env={"ANTIGRAVITY_CONVERSATION_ID": "agy-uuid-1"})
+            self.assertEqual(bodies[0]["requester_session_id"], "antigravity:cwd-project:agy-uuid-1")
 
     def test_old_hub_400_422_retries_without_optional_fields(self):
         for status in ("HTTP 400:", "HTTP 422:"):
@@ -857,6 +864,38 @@ class UndeployedHintTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn(memory_hook.EXPERIENCE_UNDEPLOYED_HINT, err)
         self.assertIn("HTTP 403", err)
+
+    def test_antigravity_handoff_write_detection(self):
+        events = [
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-07T15:00:00Z",
+                "tool_calls": [
+                    {
+                        "name": "write_file",
+                        "args": {"Path": "docs/handoffs/card-a.md", "Content": "x"},
+                    },
+                    {
+                        "name": "edit_file",
+                        "args": {"Path": "/repo/docs/handoffs/card-b.md"},
+                    },
+                    {
+                        "name": "run_command",
+                        "args": {"CommandLine": "cp /tmp/x /repo/docs/handoffs/card-c.md"},
+                    },
+                ],
+            }
+        ]
+        hits = memory_hook.scan_handoff_writes(events, "/repo")
+        by_name = {hit["file_name"]: hit for hit in hits}
+        self.assertEqual(by_name["card-a.md"]["relation_hint"], "author")
+        self.assertEqual(by_name["card-a.md"]["evidence"], "strong")
+        self.assertEqual(by_name["card-b.md"]["relation_hint"], "editor")
+        self.assertEqual(by_name["card-b.md"]["evidence"], "strong")
+        self.assertEqual(by_name["card-c.md"]["relation_hint"], "editor")
+        self.assertEqual(by_name["card-c.md"]["evidence"], "weak")
 
 
 if __name__ == "__main__":

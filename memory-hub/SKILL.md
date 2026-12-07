@@ -1,11 +1,11 @@
 ---
 name: memory-hub
 title: Memory Hub（Agent 中心记忆网关）
-description: Memory Hub（agent 中心记忆网关）使用与运维指南。覆盖 HTTP API 写入/检索、检索 eval、session 不可变版本、scope/group_id、幂等与错误码，以及为 Claude Code、Codex、Pi 自动安装、检查、召回、持久化和补传 hooks。当用户提到 memory-hub、memory hub、记忆网关、agent 记忆、memory eval/记忆评估/检索评估、session 归档/版本、记忆检索/写入、服务排障，或在 Memory Hub 语境输入 install、安装、配置、检查、补传 Agent hooks 时触发。提到 SQL 锁/sql锁、SQLite 锁、数据库写锁、database is locked、SQLITE_BUSY、SQLITE_LOCKED、持锁进程定位或审核队列卡住时也触发，加载 SQLite 跨进程锁诊断上下文；明确属于其他数据库的任务仍按对应项目处理。注意与 memory-center 区分：memory-center 覆盖后端 Graphiti/Neo4j，memory-hub 覆盖面向 Agent 的 HTTP 网关与 SQLite 控制面。
+description: Memory Hub（agent 中心记忆网关）使用与运维指南。覆盖 HTTP API 写入/检索、检索 eval、session 不可变版本、scope/group_id、幂等与错误码，以及为 Claude Code、Codex、Pi、Antigravity 自动安装、检查、召回、持久化和补传 hooks。当用户提到 memory-hub、memory hub、记忆网关、agent 记忆、memory eval/记忆评估/检索评估、session 归档/版本、记忆检索/写入、服务排障，或在 Memory Hub 语境输入 install、安装、配置、检查、补传 Agent hooks 时触发。提到 SQL 锁/sql锁、SQLite 锁、数据库写锁、database is locked、SQLITE_BUSY、SQLITE_LOCKED、持锁进程定位或审核队列卡住时也触发，加载 SQLite 跨进程锁诊断上下文；明确属于其他数据库的任务仍按对应项目处理。注意与 memory-center 区分：memory-center 覆盖后端 Graphiti/Neo4j，memory-hub 覆盖面向 Agent 的 HTTP 网关与 SQLite 控制面。
 tags: [memory-hub, sqlite, SQL锁, 写锁, 锁诊断, database-is-locked, worker]
 argument-hint: "[setup | deploy | upload-sessions]"
 argument-options: |
-  setup — 三端 hook 安装/check/身份配置（references/agent-integration.md）
+  setup — 四端 hook 安装/check/身份配置（references/agent-integration.md）
   deploy — 服务端更新发布/重启/备份（references/deploy.md）
   upload-sessions — 批量归档历史 session（references/upload-sessions.md）
 ---
@@ -166,7 +166,7 @@ Dashboard `#review-prompts` 管 6 个 prompt，改「什么样的人信息进画
 
 ## Hook 集成与批量归档
 
-三端（Claude Code / Codex / Pi）共用 `scripts/memory_hook.py`（仅标准库）：capture 先落本地 spool（fail-open 不丢）再上传；首轮自动召回 + 按需检索（Pi 用 `memory_search`，Claude/Codex 用 `search` CLI）。人物卡可手工运行 `memory_hook.py persona-card [--person-id ID]`（默认输出 Hub canonical Markdown，`--json` 输出原始结构）；Pi 另提供 `memory_persona_card` 工具，人物卡的人工查看和修改在 Web 端完成。安装、check、身份、环境变量、Pi 扩展机制 → [agent-integration.md](references/agent-integration.md)。**改 `assets/` 下的安装副本（如 pi 扩展模板）必须递增版本号并重跑 install**。
+四端（Claude Code / Codex / Pi / Antigravity）共用 `scripts/memory_hook.py`（仅标准库）：capture 先落本地 spool（fail-open 不丢）再上传；首轮自动召回 + 按需检索（Pi 用 `memory_search`，Claude/Codex/Antigravity 用 `search` CLI）。人物卡可手工运行 `memory_hook.py persona-card [--person-id ID]`（默认输出 Hub canonical Markdown，`--json` 输出原始结构）；Pi 另提供 `memory_persona_card` 工具，人物卡的人工查看和修改在 Web 端完成。安装、check、身份、环境变量、Antigravity 与 Pi 机制 → [agent-integration.md](references/agent-integration.md)。**改 `assets/` 下的安装副本（如 pi 扩展模板）必须递增版本号并重跑 install**。
 
 <memory category="core-rules">
 新增/修改「目录 → project」归并映射：直接改 state dir 的 `project-aliases.json`（Windows 本机 `C:\Users\admin\.local\state\memory-hub-hook\project-aliases.json`，POSIX `~/.local/state/memory-hub-hook/project-aliases.json`）——它就是本机实际生效的文件，hook 与 upload_sessions 运行时直读、改完即生效、无需 install；保持 `version` 与模板一致 check 即绿（check 只比对 version，不看 aliases 内容差异）。

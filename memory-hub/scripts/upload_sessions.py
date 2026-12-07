@@ -50,11 +50,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from session_messages import (
+    antigravity_app_data_dir_for_path,
+    antigravity_session_id_from_path,
     chat_hub_project_for_speakers,
     chat_hub_speaker_note,
     chat_hub_speaker_title_prefix,
     chat_hub_speakers_from_pairs,
     extract_session_pairs,
+    is_antigravity_noise_jsonl,
+    lookup_antigravity_conversation_meta,
+    resolve_antigravity_transcript_path,
     strip_chat_hub_envelope,
 )
 
@@ -141,7 +146,12 @@ NOISE_USER_TEXTS = {
     "test", "测试", "go", "yes", "是", "对", "谢谢", "thanks",
 }
 DEFAULT_HUB_URL = "https://luckeyhome.site/memory-hub/agent-api"
-SOURCE_AGENT_DEFAULTS = {"claude": "claude-code", "pi": "pi", "codex": "codex"}
+SOURCE_AGENT_DEFAULTS = {
+    "claude": "claude-code",
+    "pi": "pi",
+    "codex": "codex",
+    "antigravity": "antigravity",
+}
 # 历史目录名归并：E:\sununity 的归档统一进 unity2018 project。
 DEFAULT_PROJECT_ALIASES = {"sununity": "unity2018"}
 
@@ -528,7 +538,18 @@ def detect_source(path: Path, head_records: List[Dict[str, Any]]) -> Optional[st
         return "pi"
     if "/.codex/" in normalized:
         return "codex"
+    if any(
+        marker in normalized
+        for marker in (
+            "/.gemini/antigravity/",
+            "/.gemini/antigravity-cli/",
+            "/.gemini/antigravity-ide/",
+        )
+    ):
+        return "antigravity"
     for record in head_records:
+        if record.get("type") in ("USER_INPUT", "PLANNER_RESPONSE") and "step_index" in record:
+            return "antigravity"
         if record.get("type") == "session" and record.get("id"):
             return "pi"  # pi transcripts open with {"type":"session",...}
         if record.get("sessionId"):
@@ -542,6 +563,8 @@ def detect_source(path: Path, head_records: List[Dict[str, Any]]) -> Optional[st
 def extract_session_id(
     path: Path, source: str, head_records: List[Dict[str, Any]]
 ) -> Optional[str]:
+    if source == "antigravity":
+        return antigravity_session_id_from_path(path) or None
     if source == "pi":
         for record in head_records:
             if record.get("type") == "session" and record.get("id"):
@@ -557,6 +580,25 @@ def extract_session_id(
         return path.stem or None
     # codex / unknown: fall back to filename
     return path.stem or None
+
+
+def _source_format_for(source: str) -> str:
+    """与 hub session_usage / dashboard usage_scan / 前端 sessionParse 判定链一致。"""
+    if source == "claude":
+        return "claude-code-jsonl"
+    if source == "antigravity":
+        return "antigravity-jsonl"
+    return "jsonl"
+
+
+def _full_object_name(session: "SessionFile") -> str:
+    if session.source == "antigravity" or session.path.name in (
+        "transcript.jsonl",
+        "transcript_full.jsonl",
+    ):
+        safe_id = normalize_identifier(session.source_session_id, "session")
+        return "%s/%s.jsonl" % (session.source, safe_id)
+    return "%s/%s" % (session.source, session.path.name)
 
 
 def build_archive_payload(
@@ -577,7 +619,7 @@ def build_archive_payload(
             "session_id": source_session_id,
             "cwd": cwd,
             "transcript_path": str(path),
-            "format": "jsonl",
+            "format": _source_format_for(source),
         },
         "event_count": len(events),
         "events": events,
@@ -601,6 +643,7 @@ def finalize_payload(session: "SessionFile") -> None:
 
 def scan_session_file(path: Path, forced_source: Optional[str]) -> Optional[SessionFile]:
     """Read a transcript once, extracting identity + summary material."""
+    path = resolve_antigravity_transcript_path(path)
     try:
         raw = path.read_bytes()
     except OSError as error:
@@ -649,6 +692,8 @@ def scan_session_file(path: Path, forced_source: Optional[str]) -> Optional[Sess
                 cwd = payload["cwd"]
             if not started_at and isinstance(record.get("timestamp"), str):
                 started_at = record["timestamp"]
+            if not started_at and isinstance(record.get("created_at"), str):
+                started_at = record["created_at"]
             if not codex_session_id and isinstance(payload, dict):
                 if payload.get("type") == "session":
                     codex_session_id = str(payload.get("id") or "")
@@ -661,6 +706,15 @@ def scan_session_file(path: Path, forced_source: Optional[str]) -> Optional[Sess
     if not source:
         print("  [skip] cannot detect agent source: %s" % path)
         return None
+    if source == "antigravity":
+        agy_meta = lookup_antigravity_conversation_meta(path)
+        if agy_meta.get("is_subagent"):
+            print("  [skip] subagent child conversation: %s" % path)
+            return None
+        if not cwd and agy_meta.get("cwd"):
+            cwd = str(agy_meta["cwd"])
+        if not claude_summary and agy_meta.get("title"):
+            claude_summary = str(agy_meta["title"])
     pairs = extract_session_pairs(events, source=source)
     speakers = chat_hub_speakers_from_pairs(pairs)
     for role, raw_text in pairs:
@@ -733,9 +787,17 @@ def collect_files(paths: List[str]) -> List[Path]:
     for raw_path in paths:
         path = Path(raw_path).expanduser()
         if path.is_dir():
-            files.extend(sorted(path.rglob("*.jsonl")))
+            for candidate in sorted(path.rglob("*.jsonl")):
+                if is_antigravity_noise_jsonl(candidate):
+                    continue
+                if (
+                    antigravity_app_data_dir_for_path(candidate) is not None
+                    and lookup_antigravity_conversation_meta(candidate).get("is_subagent")
+                ):
+                    continue
+                files.append(candidate)
         elif path.is_file():
-            files.append(path)
+            files.append(resolve_antigravity_transcript_path(path))
         else:
             print("  [warn] path not found: %s" % path, file=sys.stderr)
     # de-duplicate while keeping order
@@ -1029,11 +1091,6 @@ def _gzip_bytes(document: Dict[str, Any]) -> bytes:
     return gzip.compress(raw, mtime=0)
 
 
-def _source_format_for(source: str) -> str:
-    """与 hub session_usage / dashboard usage_scan / 前端 sessionParse 判定链一致。"""
-    return "claude-code-jsonl" if source == "claude" else "jsonl"
-
-
 def build_full_package_bytes(session: SessionFile, session_id: str) -> bytes:
     """完整 session 文件（agent-session-full/1）：全量事件原样，信息不缺失。"""
     return _gzip_bytes(
@@ -1168,7 +1225,7 @@ def backfill_full(
     if existing.get("status") == "deleted":
         return UploadResult(status="skipped", session_id=sid, detail="session is deleted")
 
-    full_object_name = "%s/%s" % (session.source, session.path.name)
+    full_object_name = _full_object_name(session)
     full_blob = build_full_package_bytes(session, sid)
     full_sha = hashlib.sha256(full_blob).hexdigest()
     snapshot_blob = build_backfill_snapshot_bytes(session, sid, full_object_name, full_sha)
@@ -1221,7 +1278,7 @@ def upload_session_dual(
     """双资产全量上传（--hook-namespace）：完整文件（命名对象覆盖写）+ 快照（/3
     CAS，内嵌 full_session 指针），commit 关联 full_file_id，写入 memory。
     与 hook capture 产物同构（同 session_id 轨道、同 schema）。"""
-    full_object_name = "%s/%s" % (session.source, session.path.name)
+    full_object_name = _full_object_name(session)
     full_blob = build_full_package_bytes(session, sid)
     full_sha = hashlib.sha256(full_blob).hexdigest()
     snapshot_blob = build_backfill_snapshot_bytes(session, sid, full_object_name, full_sha)
@@ -1350,7 +1407,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("paths", nargs="+", help="Session .jsonl files or directories to scan")
     parser.add_argument(
         "--source",
-        choices=["auto", "claude", "pi", "codex"],
+        choices=["auto", "claude", "pi", "codex", "antigravity"],
         default="auto",
         help="Force agent source for all files (default: auto-detect per file)",
     )

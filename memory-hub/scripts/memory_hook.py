@@ -38,6 +38,7 @@ from session_distill import DISTILL_VERSION, TROUBLESHOOTING_PROMPT, parse_troub
 from recall_query import build_recall_query, QUERY_MAX_CHARS
 from recall_feedback import record_feedback, replay_feedback, augment_query, remember_approved_navigation
 from session_messages import (
+    antigravity_session_id_from_path,
     chat_hub_project_for_speakers,
     chat_hub_speaker_note,
     chat_hub_speaker_title_prefix,
@@ -46,8 +47,13 @@ from session_messages import (
     extract_role_text,
     extract_session_pairs,
     extract_worker_done_summary,
+    is_antigravity_noise_jsonl,
+    lookup_antigravity_conversation_meta,
+    resolve_antigravity_transcript_path,
+    strip_antigravity_user_request,
     strip_chat_hub_envelope,
     strip_orca_worker_envelope,
+    unwrap_antigravity_arg,
 )
 
 
@@ -1300,8 +1306,28 @@ class FullPackage:
 
 def source_format_for(source: str) -> str:
     """与 hub session_usage / dashboard usage_scan / 前端 sessionParse 的判定链一致：
-    pi → claude-code-jsonl → jsonl(codex)。claude 必须显式区分，否则被误判为 codex。"""
-    return "claude-code-jsonl" if source == "claude" else "jsonl"
+    pi → claude-code-jsonl → antigravity-jsonl → jsonl(codex)。
+    claude 与 antigravity 必须显式区分，否则被误判为 codex。"""
+    if source == "claude":
+        return "claude-code-jsonl"
+    if source == "antigravity":
+        return "antigravity-jsonl"
+    return "jsonl"
+
+
+def full_object_name(source: str, source_session_id: str, transcript_path: Path) -> str:
+    """生成 Hub 端完整 session 文件的会话级唯一命名对象路径。
+
+    Antigravity 所有会话文件同名（transcript_full.jsonl / transcript.jsonl），
+    不能直接拼文件名，否则服务端 objects/named/ 下会跨会话互相覆盖。
+    """
+    if source == "antigravity" or transcript_path.name in (
+        "transcript.jsonl",
+        "transcript_full.jsonl",
+    ):
+        safe_id = normalize_identifier(source_session_id, "session")
+        return "%s/%s.jsonl" % (source, safe_id)
+    return "%s/%s" % (source, transcript_path.name)
 
 
 def read_transcript_events(transcript_path: Path) -> List[Dict[str, Any]]:
@@ -1581,7 +1607,7 @@ class StateStore:
             None if user_id == UNCONFIGURED_USER_ID else user_profile,
             events=events,
             full_session={
-                "object_name": "%s/%s" % (source, transcript_path.name),
+                "object_name": full_object_name(source, source_session_id, transcript_path),
                 "content_sha256": full.sha256,
             },
         )
@@ -2386,7 +2412,11 @@ class HubClient:
                         path=full_path,
                         size_bytes=int(job["full_size_bytes"]),
                         sha256=job["full_sha256"],
-                        object_name="%s/%s" % (job["source"], Path(job["transcript_path"]).name),
+                        object_name=full_object_name(
+                            job["source"],
+                            job["source_session_id"],
+                            Path(job["transcript_path"]),
+                        ),
                         retry_salt=str(job["attempts"]),
                     )
                 except HubError as error:
@@ -2968,6 +2998,56 @@ def read_hook_input() -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def normalize_hook_input(
+    hook: Dict[str, Any], source: Optional[str] = None
+) -> Dict[str, Any]:
+    """将不同 Agent 的 Hook stdin 统一为内部字段。
+
+    Antigravity（hooks.json）使用 protojson camelCase 字段：conversationId、
+    workspacePaths、transcriptPath（默认指向紧凑截断版 transcript.jsonl，同目录有
+    transcript_full.jsonl 时自动升级）、lastUserInput（外包 <USER_REQUEST> 封套）、
+    hookEventName、terminationReason。
+    """
+    if not isinstance(hook, dict) or not hook:
+        return {}
+    normalized = dict(hook)
+    is_agy = source == "antigravity" or any(
+        key in normalized
+        for key in ("conversationId", "transcriptPath", "lastUserInput", "workspacePaths")
+    )
+    if not is_agy:
+        return normalized
+    if not isinstance(normalized.get("session_id"), str) and isinstance(
+        normalized.get("conversationId"), str
+    ):
+        normalized["session_id"] = normalized["conversationId"]
+    workspace_paths = normalized.get("workspacePaths")
+    if (
+        isinstance(workspace_paths, list)
+        and workspace_paths
+        and isinstance(workspace_paths[0], str)
+        and workspace_paths[0].strip()
+    ):
+        normalized["cwd"] = workspace_paths[0].strip()
+    raw_transcript = normalized.get("transcript_path") or normalized.get("transcriptPath")
+    if isinstance(raw_transcript, str) and raw_transcript.strip():
+        resolved_transcript = resolve_antigravity_transcript_path(
+            Path(raw_transcript).expanduser()
+        )
+        normalized["transcript_path"] = str(resolved_transcript)
+    if not isinstance(normalized.get("prompt"), str) and isinstance(
+        normalized.get("lastUserInput"), str
+    ):
+        normalized["prompt"] = strip_antigravity_user_request(normalized["lastUserInput"])
+    elif source == "antigravity" and isinstance(normalized.get("prompt"), str):
+        normalized["prompt"] = strip_antigravity_user_request(normalized["prompt"])
+    if not isinstance(normalized.get("hook_event_name"), str) and isinstance(
+        normalized.get("hookEventName"), str
+    ):
+        normalized["hook_event_name"] = normalized["hookEventName"]
+    return normalized
+
+
 def request_user_profile(
     config: Config,
     hook: Optional[Dict[str, Any]] = None,
@@ -2984,6 +3064,7 @@ def request_user_profile(
         "profile",
         "team",
         "unconfigured",
+        "legacy-default",
     ):
         hook_cwd = hook.get("cwd") if hook else None
         team_user_id = load_team_current_member(
@@ -3652,6 +3733,11 @@ def command_capture(args: argparse.Namespace, config: Config, store: StateStore)
     # 不带 --json 的旧调用（claude/codex hook）行为完全不变：静默 fail-open。
     strict_json = bool(getattr(args, "json", False))
     no_flush = bool(getattr(args, "no_flush", False))
+    antigravity_stop_json = (
+        args.source == "antigravity"
+        and not strict_json
+        and not bool(getattr(args, "verbose", False))
+    )
     started = time.monotonic()
 
     def emit(payload: Dict[str, Any], code: int = 0) -> int:
@@ -3661,9 +3747,11 @@ def command_capture(args: argparse.Namespace, config: Config, store: StateStore)
                 **payload,
             }
             print(json.dumps(payload, ensure_ascii=False))
+        elif antigravity_stop_json:
+            print('{"decision":""}')
         return code
 
-    hook = read_hook_input()
+    hook = normalize_hook_input(read_hook_input(), args.source)
     profile = request_user_profile(
         config,
         hook,
@@ -3675,9 +3763,22 @@ def command_capture(args: argparse.Namespace, config: Config, store: StateStore)
     source_session_id = hook.get("session_id")
     if not isinstance(transcript, str) or not isinstance(source_session_id, str):
         return emit({"result": "skipped_no_fields"})
+    if (
+        args.source == "antigravity"
+        and str(hook.get("terminationReason") or "").strip().upper() == "USER_CANCELED"
+    ):
+        return emit({"result": "skipped_interrupted"})
     transcript_path = Path(transcript).expanduser()
+    if args.source == "antigravity":
+        transcript_path = resolve_antigravity_transcript_path(transcript_path)
     if not transcript_path.is_file():
         return emit({"result": "skipped_missing_file"})
+    if args.source == "antigravity":
+        agy_meta = lookup_antigravity_conversation_meta(transcript_path, source_session_id)
+        if agy_meta.get("is_subagent"):
+            return emit({"result": "skipped_subagent"})
+        if not hook.get("cwd") and agy_meta.get("cwd"):
+            hook["cwd"] = agy_meta["cwd"]
     extraction = transcript_is_extraction_subsession(transcript_path)
     headless_sdk = transcript_is_headless_sdk_session(transcript_path)
     # SKIP_CAPTURE_ENV 是进程级共享状态：持有它的进程 spawn 的其他 session 的 hook
@@ -3754,20 +3855,22 @@ def command_capture(args: argparse.Namespace, config: Config, store: StateStore)
                 return emit(payload)
             if args.verbose:
                 print(json.dumps({"setup_required": True, "queued": queued}, ensure_ascii=False))
-            return 0
+                return 0
+            return emit(payload)
         if not no_flush:
             payload["flush"] = flush_pending(store, config, args.flush_limit)
         if strict_json:
             return emit(payload)
         if args.verbose:
             print(json.dumps({"queued": queued, "flush": payload.get("flush")}, ensure_ascii=False))
-        return 0
+            return 0
+        return emit(payload)
     except Exception as error:
         if strict_json:
             return emit({"result": "error", "error": compact_text(str(error), 500)}, 1)
         if os.environ.get("MEMORY_HOOK_DEBUG") == "1":
             print("memory hook capture: %s" % error, file=sys.stderr)
-    return 0
+    return emit({"result": "error"})
 
 
 def command_feedback(args: argparse.Namespace, config: Config) -> int:
@@ -4116,6 +4219,13 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
         query_stats.update({"pre_hint_query_chars": len(original_query), "query_chars": len(args.query)})
         ledger_source = getattr(args, "source", None) or "agent"
         ledger_session = getattr(args, "session_id", None)
+        if not ledger_session:
+            env_claude = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+            env_agy = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+            if env_claude and ledger_source in ("agent", "claude"):
+                ledger_source, ledger_session = "claude", env_claude
+            elif env_agy and ledger_source in ("agent", "antigravity"):
+                ledger_source, ledger_session = "antigravity", env_agy
         excluded_memory_ids = load_injected_memory_ids(config, ledger_source, ledger_session)
         try:
             requester_session_id = search_requester_session_id(
@@ -4360,7 +4470,7 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
     query = ""
     project_id = ""
     try:
-        hook = read_hook_input()
+        hook = normalize_hook_input(read_hook_input(), args.source)
         session_id = hook.get("session_id")
         if os.environ.get(RECALL_DISABLE_ENV) == "0":
             outcome = "disabled"
@@ -4450,7 +4560,7 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
         try:
             write_recall_result_file(
                 config, source=args.source, session_id=session_id, project_id=project_id, query=query,
-                prompt_audit=recall_prompt_audit({"text": prompt, "source": "UserPromptSubmit.prompt",
+                prompt_audit=recall_prompt_audit({"text": prompt, "source": "PreInvocation.lastUserInput" if args.source == "antigravity" else "UserPromptSubmit.prompt",
                     "source_ref": {"session_id": session_id, "transcript_path": hook.get("transcript_path")}}, config),
                 facts=facts, injection_results=injection_results, scope=response.get("scope"), audit=audit,
                 server_injection_context=server_injection_context, injection_context_status=injection_context_status,
@@ -4483,7 +4593,8 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
                 + recalled
                 + ("\n\n" + experience_section if experience_section else "")
             )
-            print(output)
+            if args.source != "antigravity":
+                print(output)
         elif experience_section:
             # 注入正文为空但有可取的卡：仍带标题行输出索引小节。
             output = (
@@ -4491,7 +4602,8 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
                 "以下是历史检索结果，仅作为背景；若与当前代码或用户指令冲突，以当前事实为准。\n\n"
                 + experience_section
             )
-            print(output)
+            if args.source != "antigravity":
+                print(output)
         outcome = (
             "injected"
             if recalled
@@ -4511,6 +4623,16 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
         print("memory hook recall: %s" % error, file=sys.stderr)
         return 0
     finally:
+        if args.source == "antigravity":
+            if output:
+                print(
+                    json.dumps(
+                        {"injectSteps": [{"systemMessage": {"systemMessage": output}}]},
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print("{}")
         if outcome in {"injected", "injected_refs_only", "suppressed", "empty", "error"}:
             record_recall_metrics(config, recall_metrics_row(
                 source=getattr(args, "source", None),
@@ -4604,6 +4726,9 @@ TRANSCRIPT_ROOTS = (
     ("claude", "~/.claude/projects"),
     ("pi", "~/.pi/agent/sessions"),
     ("codex", "~/.codex/sessions"),
+    ("antigravity", "~/.gemini/antigravity/brain"),
+    ("antigravity", "~/.gemini/antigravity-cli/brain"),
+    ("antigravity", "~/.gemini/antigravity-ide/brain"),
 )
 # 命令文本里的交接卡路径（弱证据）：…/handoffs/<名字>.md
 HANDOFF_PATH_IN_TEXT_RE = re.compile(
@@ -4776,13 +4901,23 @@ def search_requester_session_id(
     source: Optional[str], session_id: Optional[str], cwd: str, archive_project_id: str
 ) -> Optional[str]:
     """手动 search 的发起方 Hub session id：显式 --session-id（需能确定 source），
-    否则 CLAUDE_CODE_SESSION_ID（source=claude）；都取不到返回 None（不带该字段）。"""
-    env_session = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    否则 CLAUDE_CODE_SESSION_ID（source=claude）或 ANTIGRAVITY_CONVERSATION_ID
+    （source=antigravity）；都取不到返回 None（不带该字段）。"""
+    env_claude = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    env_agy = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
     raw = (session_id or "").strip()
     if raw:
-        resolved_source = source or ("claude" if env_session and env_session == raw else None)
-    elif env_session:
-        raw, resolved_source = env_session, "claude"
+        resolved_source = source or (
+            "claude"
+            if env_claude and env_claude == raw
+            else "antigravity"
+            if env_agy and env_agy == raw
+            else None
+        )
+    elif env_claude and source in (None, "claude"):
+        raw, resolved_source = env_claude, "claude"
+    elif env_agy and source in (None, "antigravity"):
+        raw, resolved_source = env_agy, "antigravity"
     else:
         return None
     if not resolved_source:
@@ -5064,6 +5199,35 @@ def scan_handoff_writes(events: List[Any], default_cwd: str = "") -> List[Dict[s
             elif item_type == "local_shell_call":
                 action = payload.get("action") if isinstance(payload.get("action"), dict) else {}
                 add_command(_shell_text(action.get("command")), "codex:local_shell", ts)
+        elif event_type == "PLANNER_RESPONSE":  # Antigravity
+            ts = ts or (event.get("created_at") if isinstance(event.get("created_at"), str) else None)
+            calls = event.get("tool_calls")
+            for call in calls if isinstance(calls, list) else []:
+                if not isinstance(call, dict):
+                    continue
+                name = str(call.get("name") or "").lower()
+                raw_args = _json_object(call.get("args"))
+                args = {key: unwrap_antigravity_arg(val) for key, val in raw_args.items()}
+                if name == "write_file":
+                    append_flag = args.get("Append")
+                    is_append = append_flag is True or str(append_flag or "").lower() in ("true", "1")
+                    add(
+                        args.get("Path") or args.get("TargetFile"),
+                        "editor" if is_append else "author",
+                        "strong",
+                        "antigravity:write_file",
+                        ts,
+                    )
+                elif name in ("edit_file", "replace_file_content", "multi_replace_file_content"):
+                    add(
+                        args.get("Path") or args.get("TargetFile"),
+                        "editor",
+                        "strong",
+                        "antigravity:" + name,
+                        ts,
+                    )
+                elif name == "run_command":
+                    add_command(_shell_text(args.get("CommandLine")), "antigravity:run_command", ts)
     return list(hits.values())
 
 
@@ -5393,6 +5557,10 @@ def card_frontmatter_session_id(content: str) -> Optional[str]:
 
 def transcript_identity(path: Path, source: str, events: List[Dict[str, Any]]) -> Tuple[str, str]:
     """transcript → (原始 session id, 起始 cwd)，口径同 sweep_missed_sessions.py。"""
+    if source == "antigravity":
+        raw_id = antigravity_session_id_from_path(path)
+        meta = lookup_antigravity_conversation_meta(path, raw_id)
+        return raw_id, str(meta.get("cwd") or "")
     raw_id = ""
     cwd = ""
     uuid_match = re.search(
@@ -5428,6 +5596,11 @@ def iter_transcripts(roots: List[Tuple[str, Path]]) -> List[Tuple[str, Path]]:
             # Claude 子代理 transcript 不是独立的 Hub session
             if source == "claude" and "subagents" in path.parts:
                 continue
+            if source == "antigravity":
+                if is_antigravity_noise_jsonl(path):
+                    continue
+                if lookup_antigravity_conversation_meta(path).get("is_subagent"):
+                    continue
             found.append((source, path))
     return found
 
@@ -5753,7 +5926,7 @@ def build_parser() -> argparse.ArgumentParser:
     capture.add_argument("--json", action="store_true")
     persona_card = commands.add_parser("persona-card")
     persona_card.add_argument("--person-id")
-    persona_card.add_argument("--source", choices=("claude", "codex", "pi"))
+    persona_card.add_argument("--source", choices=("claude", "codex", "pi", "antigravity"))
     persona_card.add_argument("--user-id")
     persona_card.add_argument("--display-name")
     persona_card.add_argument("--summary")
@@ -5763,7 +5936,7 @@ def build_parser() -> argparse.ArgumentParser:
         "projects",
         help="list known projects with descriptions and merge lineage (cached 12h)",
     )
-    projects.add_argument("--source", choices=("claude", "codex", "pi"))
+    projects.add_argument("--source", choices=("claude", "codex", "pi", "antigravity"))
     projects.add_argument("--user-id")
     projects.add_argument("--display-name")
     projects.add_argument("--summary")
@@ -5771,7 +5944,7 @@ def build_parser() -> argparse.ArgumentParser:
     projects.add_argument("--refresh", action="store_true", help="忽略本地缓存强制刷新")
     search = commands.add_parser("search")
     search.add_argument("query")
-    search.add_argument("--source", choices=("claude", "codex", "pi"))
+    search.add_argument("--source", choices=("claude", "codex", "pi", "antigravity"))
     search.add_argument("--user-id")
     search.add_argument("--display-name")
     search.add_argument("--summary")
@@ -5812,7 +5985,7 @@ def build_parser() -> argparse.ArgumentParser:
     feedback.add_argument("--candidate-rank", type=int)
     feedback.add_argument("--rating", type=int, choices=range(4))
     feedback.add_argument("--project")
-    feedback.add_argument("--source", choices=("claude", "codex", "pi"))
+    feedback.add_argument("--source", choices=("claude", "codex", "pi", "antigravity"))
     feedback.add_argument("--user-id")
     recall = commands.add_parser("recall")
     recall.add_argument("--source", required=True, choices=("claude", "codex", "antigravity"))
@@ -5833,7 +6006,7 @@ def build_parser() -> argparse.ArgumentParser:
     experience_get.add_argument("--json", action="store_true")
     experience_get.add_argument("--via", choices=("cli", "pi_tool", "api"), default="cli")
     experience_get.add_argument("--project", help="请求头 project；缺省从 session id 解析")
-    experience_get.add_argument("--source", choices=("claude", "codex", "pi"))
+    experience_get.add_argument("--source", choices=("claude", "codex", "pi", "antigravity"))
     experience_get.add_argument("--user-id")
     experience_backfill = experience_commands.add_parser(
         "backfill", help="反查本机 transcript，把存量交接卡关联到写卡的会话"

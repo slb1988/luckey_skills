@@ -27,9 +27,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from pathlib import Path
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import memory_hook  # noqa: E402  复用 project 派生与别名口径
+from session_messages import (  # noqa: E402
+    antigravity_brain_roots,
+    antigravity_session_id_from_path,
+    is_antigravity_noise_jsonl,
+    lookup_antigravity_conversation_meta,
+    strip_antigravity_user_request,
+)
 
 UPLOAD = os.path.join(HERE, "upload_sessions.py")
 STATE_DIR = memory_hook.default_state_dir()
@@ -43,7 +52,23 @@ DEFAULT_ROOTS = {
     "pi": os.path.expanduser("~/.pi/agent/sessions"),
     "claude": os.path.expanduser("~/.claude/projects"),
     "codex": os.path.expanduser("~/.codex/sessions"),
+    "antigravity": os.path.expanduser("~/.gemini/antigravity/brain"),
 }
+
+
+def iter_source_roots(sources: set[str]) -> list[tuple[str, str]]:
+    roots: list[tuple[str, str]] = []
+    for source in ("pi", "claude", "codex"):
+        if source in sources:
+            roots.append((source, DEFAULT_ROOTS[source]))
+    if "antigravity" in sources:
+        seen = set()
+        for candidate in antigravity_brain_roots():
+            resolved = str(candidate)
+            if resolved not in seen:
+                seen.add(resolved)
+                roots.append(("antigravity", resolved))
+    return roots
 TERMINAL_STATUSES = {
     "uploaded", "on-hub", "spool-completed", "skipped-extraction",
     "skipped-lowvalue", "skipped-unchanged", "ignored",
@@ -102,9 +127,15 @@ def spool_states() -> dict:
 def parse_session_file(path: str, source: str) -> tuple[str, str, str]:
     """-> (uuid, cwd, first_user_text)。只读头部信息，逐行扫到够用为止。"""
     uuid = cwd = first_user = ""
-    m = UUID_RE.search(os.path.basename(path))
-    if m:
-        uuid = m.group(1)
+    if source == "antigravity":
+        p_obj = Path(path)
+        uuid = antigravity_session_id_from_path(p_obj)
+        meta = lookup_antigravity_conversation_meta(p_obj, uuid)
+        cwd = str(meta.get("cwd") or "")
+    else:
+        m = UUID_RE.search(os.path.basename(path))
+        if m:
+            uuid = m.group(1)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -150,6 +181,13 @@ def parse_session_file(path: str, source: str) -> tuple[str, str, str]:
                             first_user = "\n".join(
                                 c.get("text", "") for c in pl.get("content", [])
                                 if isinstance(c, dict) and c.get("type") in ("input_text", "text"))
+                elif source == "antigravity":
+                    if t == "USER_INPUT" and ev.get("source") == "USER_EXPLICIT" and not first_user:
+                        c = ev.get("content")
+                        if isinstance(c, str):
+                            first_user = strip_antigravity_user_request(c)
+                    if uuid and first_user:
+                        break
                 if uuid and cwd and first_user:
                     break
     except OSError:
@@ -207,7 +245,7 @@ def main() -> int:
     os.environ["no_proxy"] = "*"
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=10)
-    ap.add_argument("--sources", default="pi,claude,codex",
+    ap.add_argument("--sources", default="pi,claude,codex,antigravity",
                     help="逗号分隔的来源过滤，如 --sources claude")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
@@ -235,13 +273,21 @@ def main() -> int:
     scanned = skipped_marked = skipped_fresh = 0
     candidates: list[dict] = []
 
-    for source, root in DEFAULT_ROOTS.items():
-        if source not in sources:
+    for source, root in iter_source_roots(sources):
+        if not os.path.isdir(root):
             continue
-        for path in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
+        # Path.rglob 会进入隐藏目录（如 Antigravity 的 .system_generated/logs/），
+        # 而 glob.glob("**", recursive=True) 默认跳过点号开头的目录。
+        for p_obj in sorted(Path(root).rglob("*.jsonl")):
+            path = str(p_obj)
             norm = path.replace("/", "\\").lower()
             if "\\backup\\" in norm or "\\subagents\\" in norm:
                 continue
+            if source == "antigravity":
+                if is_antigravity_noise_jsonl(p_obj):
+                    continue
+                if lookup_antigravity_conversation_meta(p_obj).get("is_subagent"):
+                    continue
             try:
                 st = os.stat(path)
             except OSError:
@@ -293,8 +339,7 @@ def main() -> int:
             log(f"probe HTTP {code} {rec['sid']} — 本轮跳过")
             continue
         if args.dry_run:
-            print(f"[dry-run] MISSING {rec['source']}:{rec['project']} "
-                  f"{os.path.basename(rec['path'])}")
+            print(f"[dry-run] MISSING {rec['sid']} ({os.path.basename(rec['path'])})")
             continue
         result = upload_one(rec["path"], rec["source"], rec["project"],
                             args.user_id, args.hub_url, args.api_key)

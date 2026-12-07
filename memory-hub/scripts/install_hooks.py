@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Install and verify Memory Hub hooks for Claude Code, Codex, and Pi."""
+"""Install and verify Memory Hub hooks for Claude Code, Codex, Pi, and Antigravity."""
 
 from __future__ import annotations
 
@@ -31,6 +31,8 @@ ALIAS_FILENAME = "project-aliases.json"
 PROJECT_FILENAME = "project-aliases.local.json"
 PROJECT_ID_RE = re.compile(r"[^A-Za-z0-9._:-]+")
 MANAGED_COMMAND_MARKER = "memory-hub/scripts/memory_hook.py"
+ANTIGRAVITY_MANAGED_GROUP = "memory-hub"
+ANTIGRAVITY_LEGACY_ADAPTER_MARKER = "hooks/antigravity/adapter.py"
 DEFAULT_HUB_URL = "https://luckeyhome.site/memory-hub/agent-api"
 
 PROFILE_BLOCK_BEGIN = "# >>> memory-hub identity >>>"
@@ -206,6 +208,224 @@ def check_json_hooks(path: Path, agent: str) -> Dict[str, Any]:
         if comparable != handler:
             errors.append("%s handler differs from the managed definition" % event)
     return {"ok": not errors, "path": str(path), "errors": errors, "hooks": len(actual)}
+
+
+def relative_python_command(hooks_dir: Path, *args: str) -> str:
+    """生成相对于 hooks.json 所在目录的可移植命令（Antigravity 执行 hook 时 cwd=hooks_dir）。"""
+    direct_skill_hook = hooks_dir / "skills" / "memory-hub" / "scripts" / "memory_hook.py"
+    rel_script: Optional[str] = None
+    try:
+        if direct_skill_hook.is_file() and direct_skill_hook.resolve() == MEMORY_HOOK.resolve():
+            rel_script = "./skills/memory-hub/scripts/memory_hook.py"
+    except OSError:
+        rel_script = None
+    if rel_script is None:
+        try:
+            rel_script = os.path.relpath(str(MEMORY_HOOK), str(hooks_dir)).replace("\\", "/")
+        except ValueError:
+            # Windows 跨盘符无法计算相对路径时安全回退本目录绝对路径
+            return python_command(*args)
+        if not rel_script.startswith((".", "/")):
+            rel_script = "./" + rel_script
+    py_exe = "python" if os.name == "nt" else "python3"
+    parts = [py_exe, rel_script, *args]
+    if os.name == "nt":
+        return subprocess.list2cmdline(parts)
+    return shlex.join(parts)
+
+
+def desired_antigravity_hooks(
+    hooks_path: Optional[Path] = None, relative: bool = False
+) -> Dict[str, List[Dict[str, Any]]]:
+    def build_cmd(*cmd_args: str) -> str:
+        if relative and hooks_path is not None:
+            return relative_python_command(hooks_path.parent, *cmd_args)
+        return python_command(*cmd_args)
+
+    return {
+        "PreInvocation": [
+            {
+                "type": "command",
+                "command": build_cmd("recall", "--source", "antigravity"),
+                "timeout": 130,
+            }
+        ],
+        "Stop": [
+            {
+                "type": "command",
+                "command": build_cmd("capture", "--source", "antigravity"),
+                "timeout": 120,
+            }
+        ],
+    }
+
+
+def is_legacy_antigravity_adapter_handler(handler: Any) -> bool:
+    if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
+        return False
+    normalized = handler["command"].replace("\\", "/")
+    return ANTIGRAVITY_LEGACY_ADAPTER_MARKER in normalized and (
+        "memory-recall" in normalized or "memory-capture" in normalized
+    )
+
+
+def is_antigravity_memory_handler(handler: Any) -> bool:
+    return is_managed_handler(handler) or is_legacy_antigravity_adapter_handler(handler)
+
+
+def _clean_antigravity_group_handlers(group_obj: Dict[str, Any]) -> Dict[str, Any]:
+    cleaned: Dict[str, Any] = {}
+    for key, value in group_obj.items():
+        if key == "enabled":
+            cleaned[key] = value
+            continue
+        if not isinstance(value, list):
+            cleaned[key] = value
+            continue
+        if key in ("PreToolUse", "PostToolUse"):
+            kept_wrappers = []
+            for wrapper in value:
+                if not isinstance(wrapper, dict) or not isinstance(wrapper.get("hooks"), list):
+                    kept_wrappers.append(wrapper)
+                    continue
+                kept = [h for h in wrapper["hooks"] if not is_antigravity_memory_handler(h)]
+                if kept:
+                    copied = dict(wrapper)
+                    copied["hooks"] = kept
+                    kept_wrappers.append(copied)
+            if kept_wrappers:
+                cleaned[key] = kept_wrappers
+        else:
+            kept_flat = [h for h in value if not is_antigravity_memory_handler(h)]
+            if kept_flat:
+                cleaned[key] = kept_flat
+    return cleaned
+
+
+def render_antigravity_hooks(
+    existing: Dict[str, Any], hooks_path: Optional[Path] = None, relative: bool = False
+) -> Dict[str, Any]:
+    data = json.loads(json.dumps(existing))
+    for group_name in list(data.keys()):
+        group_val = data[group_name]
+        if group_name == ANTIGRAVITY_MANAGED_GROUP:
+            del data[group_name]
+            continue
+        if not isinstance(group_val, dict):
+            continue
+        cleaned_group = _clean_antigravity_group_handlers(group_val)
+        event_keys = [k for k in cleaned_group.keys() if k != "enabled"]
+        if event_keys:
+            data[group_name] = cleaned_group
+        else:
+            del data[group_name]
+    data[ANTIGRAVITY_MANAGED_GROUP] = desired_antigravity_hooks(
+        hooks_path=hooks_path, relative=relative
+    )
+    return data
+
+
+def install_antigravity_hooks(path: Path, relative: bool = False) -> bool:
+    existing = load_json_object(path)
+    rendered = render_antigravity_hooks(existing, hooks_path=path, relative=relative)
+    return atomic_write(path, json.dumps(rendered, ensure_ascii=False, indent=2) + "\n")
+
+
+def _antigravity_command_valid(
+    command: str, expected_subcommand: str, hooks_dir: Path
+) -> bool:
+    try:
+        tokens = shlex.split(command, posix=(os.name != "nt"))
+    except ValueError:
+        return False
+    tokens = [tok.strip('"').strip("'") for tok in tokens]
+    if expected_subcommand not in tokens:
+        return False
+    try:
+        src_idx = tokens.index("--source")
+    except ValueError:
+        return False
+    if src_idx + 1 >= len(tokens) or tokens[src_idx + 1] != "antigravity":
+        return False
+    script_tokens = [
+        tok for tok in tokens if MANAGED_COMMAND_MARKER in tok.replace("\\", "/")
+    ]
+    if not script_tokens:
+        return False
+    script_path = Path(script_tokens[0]).expanduser()
+    if not script_path.is_absolute():
+        script_path = hooks_dir / script_path
+    try:
+        return script_path.is_file() and script_path.resolve() == MEMORY_HOOK.resolve()
+    except OSError:
+        return False
+
+
+def check_antigravity_hooks(path: Path) -> Dict[str, Any]:
+    data = load_json_object(path)
+    errors: List[str] = []
+    group = data.get(ANTIGRAVITY_MANAGED_GROUP)
+    expected = desired_antigravity_hooks(hooks_path=path, relative=False)
+    expected_rel = desired_antigravity_hooks(hooks_path=path, relative=True)
+    hook_count = 0
+    if not isinstance(group, dict):
+        errors.append("missing %s hook group" % ANTIGRAVITY_MANAGED_GROUP)
+    else:
+        if group.get("enabled") is False:
+            errors.append("%s hook group is disabled" % ANTIGRAVITY_MANAGED_GROUP)
+        expected_subcommands = {"PreInvocation": "recall", "Stop": "capture"}
+        min_timeouts = {"PreInvocation": 121, "Stop": 60}
+        for event, subcmd in expected_subcommands.items():
+            handlers = group.get(event)
+            if not isinstance(handlers, list) or not handlers:
+                errors.append("missing %s" % event)
+                continue
+            managed_in_event = [h for h in handlers if is_managed_handler(h)]
+            hook_count += len(managed_in_event)
+            if len(managed_in_event) != 1:
+                errors.append(
+                    "expected 1 managed handler in %s, found %d"
+                    % (event, len(managed_in_event))
+                )
+                continue
+            found = managed_in_event[0]
+            if found in (expected[event][0], expected_rel[event][0]):
+                continue
+            cmd_ok = isinstance(found.get("command"), str) and _antigravity_command_valid(
+                found["command"], subcmd, path.parent
+            )
+            timeout_val = found.get("timeout", 30)
+            timeout_ok = isinstance(timeout_val, int) and timeout_val >= min_timeouts[event]
+            type_ok = found.get("type", "command") == "command"
+            if not (cmd_ok and timeout_ok and type_ok):
+                errors.append("%s handler differs from the managed definition" % event)
+    # 检查其他组是否残留旧 adapter.py 或重复的 memory_hook handler
+    for other_name, other_val in data.items():
+        if other_name == ANTIGRAVITY_MANAGED_GROUP or not isinstance(other_val, dict):
+            continue
+        if other_val.get("enabled") is False:
+            continue
+        for event_name, entries in other_val.items():
+            if event_name == "enabled" or not isinstance(entries, list):
+                continue
+            flat_entries: List[Any] = []
+            if event_name in ("PreToolUse", "PostToolUse"):
+                for wrapper in entries:
+                    if isinstance(wrapper, dict) and isinstance(wrapper.get("hooks"), list):
+                        flat_entries.extend(wrapper["hooks"])
+            else:
+                flat_entries.extend(entries)
+            for handler in flat_entries:
+                if is_legacy_antigravity_adapter_handler(handler):
+                    errors.append(
+                        "legacy adapter handler still active in %s.%s; rerun install"
+                        % (other_name, event_name)
+                    )
+                elif is_managed_handler(handler):
+                    errors.append(
+                        "duplicate memory-hub handler in %s.%s" % (other_name, event_name)
+                    )
+    return {"ok": not errors, "path": str(path), "errors": errors, "hooks": hook_count}
 
 
 VERSION_PATTERN = re.compile(r'EXTENSION_VERSION\s*=\s*"([^"]+)"')
@@ -1079,22 +1299,28 @@ def codex_home(home: Path) -> Path:
     return home / ".codex"
 
 
+def antigravity_detected(home: Path) -> bool:
+    gemini = home / ".gemini"
+    for variant in ("antigravity", "antigravity-cli", "antigravity-ide"):
+        if (gemini / variant).exists():
+            return True
+    if (gemini / "config" / "hooks.json").exists():
+        return True
+    return bool(shutil.which("agy"))
+
+
 def parse_agents(value: str, home: Path) -> List[str]:
-    supported = ("claude", "codex", "pi")
+    supported = ("claude", "codex", "pi", "antigravity")
     if value == "all":
         return list(supported)
     if value == "auto":
-        directories = {
-            "claude": home / ".claude",
-            "codex": codex_home(home),
-            "pi": home / ".pi" / "agent",
+        detectors = {
+            "claude": lambda: (home / ".claude").exists() or bool(shutil.which("claude")),
+            "codex": lambda: codex_home(home).exists() or bool(shutil.which("codex")),
+            "pi": lambda: (home / ".pi" / "agent").exists() or bool(shutil.which("pi")),
+            "antigravity": lambda: antigravity_detected(home),
         }
-        commands = {"claude": "claude", "codex": "codex", "pi": "pi"}
-        detected = [
-            agent
-            for agent in supported
-            if directories[agent].exists() or shutil.which(commands[agent])
-        ]
+        detected = [agent for agent in supported if detectors[agent]()]
         if not detected:
             raise InstallError("no supported agent was detected; use --agents all")
         return detected
@@ -1105,28 +1331,47 @@ def parse_agents(value: str, home: Path) -> List[str]:
     return list(dict.fromkeys(requested))
 
 
-def agent_paths(home: Path) -> Dict[str, Path]:
+def agent_paths(
+    home: Path, antigravity_hooks_path: Optional[Path] = None
+) -> Dict[str, Path]:
     return {
         "claude": home / ".claude" / "settings.json",
         "codex": codex_home(home) / "hooks.json",
         "pi": home / ".pi" / "agent" / "extensions" / "memory-hub.ts",
+        "antigravity": (
+            antigravity_hooks_path.expanduser()
+            if antigravity_hooks_path is not None
+            else home / ".gemini" / "config" / "hooks.json"
+        ),
     }
 
 
-def run(action: str, agents: Iterable[str], home: Path, codex_bin: str, cwd: Path) -> Dict[str, Any]:
-    paths = agent_paths(home)
+def run(
+    action: str,
+    agents: Iterable[str],
+    home: Path,
+    codex_bin: str,
+    cwd: Path,
+    relative: bool = False,
+    antigravity_hooks_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    paths = agent_paths(home, antigravity_hooks_path=antigravity_hooks_path)
     results: Dict[str, Any] = {}
     for agent in agents:
         try:
             if action == "install":
                 if agent in ("claude", "codex"):
                     changed = install_json_hooks(paths[agent], agent)
+                elif agent == "antigravity":
+                    changed = install_antigravity_hooks(paths[agent], relative=relative)
                 else:
                     changed = install_pi_extension(paths[agent])
             else:
                 changed = False
             if agent in ("claude", "codex"):
                 check = check_json_hooks(paths[agent], agent)
+            elif agent == "antigravity":
+                check = check_antigravity_hooks(paths[agent])
             else:
                 check = check_pi_extension(paths[agent])
             if not check["ok"]:
@@ -1165,6 +1410,17 @@ def build_parser() -> argparse.ArgumentParser:
         "如 --project nas 写为 {\"*\":\"nas\"} catch-all）；"
         "只有显式提供本参数才会新建或修改 catch-all；普通 install 只保留现有配置",
     )
+    parser.add_argument(
+        "--relative",
+        action="store_true",
+        help="Antigravity hooks.json 使用相对于 hooks.json 所在目录的相对脚本路径（适合跨机器同步或工作区 .agent/hooks.json）",
+    )
+    parser.add_argument(
+        "--antigravity-hooks-path",
+        type=Path,
+        default=None,
+        help="覆盖 Antigravity hooks.json 目标路径（默认 ~/.gemini/config/hooks.json，可指定工作区 .agent/hooks.json）",
+    )
     return parser
 
 
@@ -1172,7 +1428,15 @@ def main() -> int:
     args = build_parser().parse_args()
     try:
         agents = parse_agents(args.agents, args.home)
-        result = run(args.action, agents, args.home, args.codex_bin, args.cwd)
+        result = run(
+            args.action,
+            agents,
+            args.home,
+            args.codex_bin,
+            args.cwd,
+            relative=args.relative,
+            antigravity_hooks_path=args.antigravity_hooks_path,
+        )
         if args.action == "install":
             identity = resolve_identity(args)
             # API key 一并持久化：进程环境 > 沿用 profile/注册表已有 > 交互式隐藏输入。

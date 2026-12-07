@@ -10,8 +10,12 @@ developer/context records carried by ``response_item``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import sqlite3
+import urllib.parse
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
@@ -37,6 +41,214 @@ SYNTHETIC_ASSISTANT_PREFIXES = (
     "# current request",
 )
 ATTACHMENT_WRAPPER_RE = re.compile(r"<image(?:\s[^>]*)?>.*?</image>", re.IGNORECASE | re.DOTALL)
+ANTIGRAVITY_VARIANTS = ("antigravity", "antigravity-cli", "antigravity-ide")
+ANTIGRAVITY_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+def strip_antigravity_user_request(text: str) -> str:
+    """剥掉 Antigravity 包在用户输入外的 <USER_REQUEST>/<ADDITIONAL_METADATA> 封套。"""
+    if not isinstance(text, str) or "<USER_REQUEST>" not in text:
+        return text
+    start = text.find("<USER_REQUEST>")
+    end = text.find("</USER_REQUEST>", start + len("<USER_REQUEST>"))
+    if start != -1 and end > start:
+        return text[start + len("<USER_REQUEST>"):end].strip()
+    return text
+
+
+def unwrap_antigravity_arg(value: Any) -> Any:
+    """兼容紧凑版 transcript.jsonl 将 args 字符串值二次 JSON 编码的情况。"""
+    if isinstance(value, str) and len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        if isinstance(parsed, str):
+            return parsed
+    return value
+
+
+def _antigravity_role_text(record: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    record_type = record.get("type")
+    source = record.get("source")
+    content = record.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    if record_type == "USER_INPUT" and source == "USER_EXPLICIT":
+        text = strip_antigravity_user_request(content).strip()
+        return ("user", text) if text else None
+    if record_type == "PLANNER_RESPONSE" and source == "MODEL":
+        text = content.strip()
+        return ("assistant", text) if text else None
+    return None
+
+
+def file_uri_to_path(uri: str) -> str:
+    """file:// URI → 本地文件系统路径（兼容 POSIX 与 Windows 盘符）。"""
+    if not isinstance(uri, str) or not uri.strip():
+        return ""
+    raw = uri.strip()
+    if not raw.lower().startswith("file://"):
+        return raw
+    parsed = urllib.parse.urlparse(raw)
+    path = urllib.parse.unquote(parsed.path or "")
+    if re.match(r"^/[A-Za-z]:(?:/|$)", path):
+        path = path[1:]
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        path = "//%s%s" % (parsed.netloc, path)
+    return os.path.normpath(path) if path else ""
+
+
+def antigravity_brain_roots(home: Optional[Path] = None) -> List[Path]:
+    base = (home or Path.home()).expanduser()
+    return [base / ".gemini" / variant / "brain" for variant in ANTIGRAVITY_VARIANTS]
+
+
+def resolve_antigravity_transcript_path(path: Path) -> Path:
+    """transcript.jsonl 旁存在完整未截断的 transcript_full.jsonl 时优先使用完整版。"""
+    if path.name == "transcript.jsonl":
+        full = path.with_name("transcript_full.jsonl")
+        if full.is_file():
+            return full
+    return path
+
+
+def is_antigravity_noise_jsonl(path: Path) -> bool:
+    """目录递归扫描时排除 Antigravity 分片日志与已有 full 版时的紧凑版。"""
+    lowered_parts = [part.lower() for part in path.parts]
+    if "chunks" in lowered_parts and ".system_generated" in lowered_parts:
+        return True
+    if path.name == "transcript.jsonl" and path.with_name("transcript_full.jsonl").is_file():
+        return True
+    return False
+
+
+def antigravity_session_id_from_path(path: Path) -> str:
+    parts = path.parts
+    for index, part in enumerate(parts):
+        if part.lower() == "brain" and index + 1 < len(parts):
+            candidate = parts[index + 1]
+            if ANTIGRAVITY_UUID_RE.match(candidate):
+                return candidate
+    if ANTIGRAVITY_UUID_RE.match(path.stem):
+        return path.stem
+    for part in reversed(parts):
+        if ANTIGRAVITY_UUID_RE.match(part):
+            return part
+    return ""
+
+
+def antigravity_app_data_dir_for_path(path: Path) -> Optional[Path]:
+    for parent in path.parents:
+        if parent.name.lower() == "brain":
+            return parent.parent
+    return None
+
+
+def _project_cwd_from_config(gemini_dir: Path, project_id: str) -> str:
+    if not project_id:
+        return ""
+    project_file = gemini_dir / "config" / "projects" / ("%s.json" % project_id)
+    try:
+        data = json.loads(project_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    resources = (data.get("projectResources") or {}).get("resources")
+    if not isinstance(resources, list):
+        return ""
+    for item in resources:
+        if not isinstance(item, dict):
+            continue
+        git_folder = item.get("gitFolder")
+        uri = (
+            git_folder.get("folderUri")
+            if isinstance(git_folder, dict) and isinstance(git_folder.get("folderUri"), str)
+            else item.get("folderUri")
+        )
+        if isinstance(uri, str) and uri.strip():
+            resolved = file_uri_to_path(uri)
+            if resolved:
+                return resolved
+    return ""
+
+
+def lookup_antigravity_conversation_meta(
+    path: Path, session_id: str = ""
+) -> Dict[str, Any]:
+    """从 <app_data_dir>/conversation_summaries.db 只读提取会话 cwd / 标题 / 子代理标记。"""
+    sid = session_id or antigravity_session_id_from_path(path)
+    meta: Dict[str, Any] = {
+        "session_id": sid,
+        "cwd": "",
+        "title": "",
+        "parent_conversation_id": "",
+        "nesting_depth": 0,
+        "is_subagent": False,
+    }
+    app_data_dir = antigravity_app_data_dir_for_path(path)
+    if not sid or app_data_dir is None:
+        return meta
+    db_path = app_data_dir / "conversation_summaries.db"
+    if db_path.is_file():
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            try:
+                uri = db_path.resolve().as_uri() + "?mode=ro"
+                conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+            except (OSError, ValueError, sqlite3.Error):
+                conn = sqlite3.connect(str(db_path), timeout=2.0)
+            row = conn.execute(
+                "SELECT title, workspace_uris, project_id, parent_conversation_id, nesting_depth "
+                "FROM conversation_summaries WHERE conversation_id = ?",
+                (sid,),
+            ).fetchone()
+            if row is not None:
+                title, raw_uris, project_id, parent_id, depth = row
+                if isinstance(title, str) and title.strip():
+                    meta["title"] = title.strip()
+                if isinstance(raw_uris, str) and raw_uris.strip():
+                    try:
+                        uris = json.loads(raw_uris)
+                    except ValueError:
+                        uris = []
+                    if isinstance(uris, list):
+                        for item in uris:
+                            if isinstance(item, str):
+                                candidate_cwd = file_uri_to_path(item)
+                                if candidate_cwd:
+                                    meta["cwd"] = candidate_cwd
+                                    break
+                if not meta["cwd"] and isinstance(project_id, str) and project_id.strip():
+                    meta["cwd"] = _project_cwd_from_config(app_data_dir.parent, project_id.strip())
+                parent_str = str(parent_id or "").strip()
+                depth_int = int(depth or 0)
+                meta["parent_conversation_id"] = parent_str
+                meta["nesting_depth"] = depth_int
+                meta["is_subagent"] = bool(parent_str) or depth_int > 0
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+    if not meta["title"]:
+        pbtxt = app_data_dir / "annotations" / ("%s.pbtxt" % sid)
+        try:
+            if pbtxt.is_file():
+                raw_pb = pbtxt.read_text(encoding="utf-8", errors="replace")
+                match = re.search(r'title:\s*"((?:[^"\\]|\\.)*)"', raw_pb)
+                if match:
+                    meta["title"] = json.loads('"%s"' % match.group(1)).strip()
+        except (OSError, ValueError):
+            pass
+    return meta
 
 
 def flatten_text(value: Any) -> str:
@@ -144,7 +356,11 @@ def _mirror_key(pair: Tuple[str, str]) -> Tuple[str, str]:
 
 
 def extract_role_text(record: Dict[str, Any]) -> Optional[Tuple[str, str]]:
-    """Extract one user/assistant record from Claude, Pi, or Codex JSONL."""
+    """Extract one user/assistant record from Claude, Pi, Codex, or Antigravity JSONL."""
+    antigravity = _antigravity_role_text(record)
+    if antigravity:
+        return antigravity
+
     item_completed = _item_completed_role_text(record)
     if item_completed:
         return item_completed
@@ -367,6 +583,12 @@ def extract_worker_done_summary(events: Iterable[Dict[str, Any]]) -> str:
             elif payload.get("type") == "custom_tool_call" and name in CUSTOM_SHELL_CALL_NAMES:
                 # codex exec 自定义工具：命令在 input 字符串里，常带 JS 桥包装
                 commands.append(payload.get("input"))
+        if event.get("type") == "PLANNER_RESPONSE" and isinstance(event.get("tool_calls"), list):
+            for call in event["tool_calls"]:
+                if isinstance(call, dict) and call.get("name") == "run_command":
+                    args = call.get("args")
+                    if isinstance(args, dict):
+                        commands.append(unwrap_antigravity_arg(args.get("CommandLine")))
         for command in commands:
             if isinstance(command, list) and all(isinstance(part, str) for part in command):
                 if len(command) >= 3 and command[1] in ("-c", "-lc"):
