@@ -5622,7 +5622,13 @@ def experience_backfill_map(
         path for path in card_dir.glob("*.md")
         if path.is_file() and path.name.lower() != "readme.md"
     )
-    card_keys = {_path_key(path.resolve().as_posix()): path for path in cards}
+    card_keys: Dict[str, Path] = {}
+    for path in cards:
+        card_keys[_path_key(Path(os.path.abspath(str(path))).as_posix())] = path
+        try:
+            card_keys[_path_key(path.resolve().as_posix())] = path
+        except OSError:
+            pass
     names = {path.name.encode("utf-8") for path in cards}
     by_card: Dict[str, List[Dict[str, Any]]] = {path.name: [] for path in cards}
     other_dirs: Dict[str, List[Dict[str, Any]]] = {path.name: [] for path in cards}
@@ -5653,7 +5659,13 @@ def experience_backfill_map(
                 "tools": hit["tools"], "first_ts": hit["first_ts"],
                 "strong_ts": hit["strong_ts"], "author_ts": hit["author_ts"],
             }
-            if _path_key(hit["path"]) in card_keys:
+            hit_matched = _path_key(hit["path"]) in card_keys
+            if not hit_matched:
+                try:
+                    hit_matched = _path_key(Path(hit["path"]).resolve().as_posix()) in card_keys
+                except OSError:
+                    hit_matched = False
+            if hit_matched:
                 by_card[hit["file_name"]].append(entry)
             else:
                 other_dirs[hit["file_name"]].append(entry)
