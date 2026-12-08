@@ -1,5 +1,61 @@
 {
   "schema_version": 1,
+  "plscriptasync_target_only_worktree_overlay": {
+    "snapshot_id": "plscriptasync-target-acyclic-value-20261208",
+    "verified_at": "2026-12-08T06:30:44Z",
+    "status": "validated_pending_target_only",
+    "target_workspace": "unrealengine-angelscript",
+    "prior_scoped_sync": "project-plscriptasync-forward-158074-be4d9d0d71d9",
+    "target_git_head_before_and_after": "be4d9d0d71d98eef93da8f7c3368ed1b5c8156f9",
+    "target_git_commit_containing_changes": null,
+    "source_payload_migrated": false,
+    "cursor_advanced": false,
+    "files": [
+      {
+        "path": "ProjectM/Plugins/PLScriptAsync/Source/PLScriptAsync/Private/Tests/PLScriptAsyncAcyclicValueReloadTests.cpp",
+        "role": "target_only_normal_hot_reload_test",
+        "before": "absent",
+        "status": "untracked",
+        "worktree_sha256": "54a88ef692839d0fc281d595bd78b662f28b093d21589fcbcdb03c678ccdc1ff"
+      },
+      {
+        "path": "ProjectM/Plugins/PLScriptAsync/SKILL.md",
+        "role": "test_documentation",
+        "before": "clean at observed HEAD",
+        "status": "modified",
+        "worktree_sha256": "6c637bca1fd82427ec435abc57279788baaf891cf7ac1d272841623cb8ac3165"
+      },
+      {
+        "path": ".GUI/data/skill-sections.json",
+        "role": "generated_navigation",
+        "before": "clean at observed HEAD",
+        "status": "modified",
+        "worktree_sha256": "a185e56f47623781cb46099e4943e4bdb2b9d9361062df8fe8c2133500e7368d"
+      }
+    ],
+    "validation": {
+      "build_target": "ProjectMEditor Win64 Development",
+      "build_kind": "actual_test_compile_and_plugin_link",
+      "build_exit": 0,
+      "build_log": "ProjectM/Saved/Automation/acyclic-value-20261208/build-cleanup.log",
+      "selected": 1,
+      "executed": 1,
+      "passed": 1,
+      "errors": 0,
+      "warnings": 0,
+      "process_exit": 0,
+      "runner_exit": 0,
+      "observed_dependent_values": [
+        11,
+        29,
+        11
+      ],
+      "scope": "Fixed acyclic script dependency reloaded and restored in one real Editor session; fresh tasks completed and test inputs and script metadata were cleared. This is not a run or port of the excluded fault reproduction.",
+      "report": "ProjectM/Saved/Automation/acyclic-value-20261208/editor-final/Report/index.json",
+      "log": "ProjectM/Saved/Automation/acyclic-value-20261208/editor-final/Editor.log"
+    },
+    "dispatch": "ctx_c165e902776e"
+  },
   "latest_plscriptasync_forward_sync": {
     "snapshot_id": "project-plscriptasync-forward-158074-be4d9d0d71d9",
     "verified_at": "2026-12-07T11:35:53Z",
