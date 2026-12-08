@@ -1,5 +1,89 @@
 {
   "schema_version": 1,
+  "latest_remaining_project_forward_sync": {
+    "snapshot_id": "project-remainder-forward-158711-070f51c9877b",
+    "verified_at": "2026-12-08T08:59:05Z",
+    "direction": "maindev_to_unrealengine_angelscript",
+    "status": "validated_pending_framework_change_with_project_strict_test_exception",
+    "scope": "Remaining mapped ProjectM framework/test plugins, selected PLGameCore extracts and common AS script/test groups; not all Engine or game code.",
+    "source_global_submitted_cutoff": 158711,
+    "source_latest_migrated_submitted_cl": 144847,
+    "group_observed_bounds": {
+      "PLASTestFeature": {
+        "latest_all": 136147,
+        "latest_sunlaibing": 136147
+      },
+      "PLAutomationFramework": {
+        "latest_all": 147939,
+        "latest_sunlaibing": 145865
+      },
+      "PLGameCore": {
+        "latest_all": 154116,
+        "latest_sunlaibing": 144326
+      },
+      "AS_FunctionTests": {
+        "latest_all": 145609,
+        "latest_sunlaibing": 145609
+      },
+      "AS_Core": {
+        "latest_all": 153464,
+        "latest_sunlaibing": 153464
+      },
+      "AS_ScriptAsync": {
+        "latest_all": 153464,
+        "latest_sunlaibing": 153464
+      },
+      "AS_UI": {
+        "latest_all": 143937,
+        "latest_sunlaibing": 143937
+      }
+    },
+    "target_git_head_before_and_after": "070f51c9877bfda09b4b8645e1f2d7207b1bdf30",
+    "target_git_commit_containing_changes": null,
+    "manifest": "project-remainder-forward-158711-manifest.json",
+    "manifest_sha256_lf": "447fc28126026c899613af11f2ef238cdd5c9f9b82b8ab42f821519ac754d1a3",
+    "inventory": {
+      "mapped_records": 639,
+      "verified_submitted_contents": 518
+    },
+    "pending": {
+      "code_add": 1,
+      "documentation_modify": 2,
+      "generated_index_modify": 3,
+      "delete": 0
+    },
+    "migration": "BackgroundButtonClick regression added from submitted #1, with per-holder mouse isolation adapted to ProjectM. No target extensions or independent changes overwritten.",
+    "prior_target_overlay": "The PLScriptAsync target-only test and plugin docs were present in Git HEAD 070f51c9877b. The PLScriptAsync navigation section was preserved when generating the framework index update.",
+    "validation": {
+      "build": {
+        "label": "build-final",
+        "target": "ProjectMEditor Win64 Development",
+        "exit": 0,
+        "succeeded": true,
+        "compile_actions": 1,
+        "link_actions": 2,
+        "log": "ProjectM/Saved/Automation/project-remainder-20261208/build-final.log"
+      },
+      "background_click": "1 selected/executed/passed, process and runner exit 0",
+      "representative_native_and_as": "16 selected/executed/passed, exit 0",
+      "representative_pie": "6 selected/executed/passed steps across 4 function cases, exit 0",
+      "plastest_actual_projectm": {
+        "checks": 37,
+        "case_passed": true,
+        "process_exit": 0,
+        "runner_exit": 1,
+        "preexisting_script_warnings": 22,
+        "report": "ProjectM/Saved/Automation/project-remainder-20261208/plastest-representative/suite.json"
+      },
+      "plastest_isolated_host": "Same production DLL: 1/1, zero warnings and runner exit 0. Does not replace the actual ProjectM strict acceptance.",
+      "evidence_root": "ProjectM/Saved/Automation/project-remainder-20261208"
+    },
+    "exceptions": [
+      "PLGameCore: existing CL 145884 Slate live-state exception; CL 154110/154116 cursor confinement depends on an unmapped project ViewportClient and was not migrated.",
+      "Six unsubmitted-source documents and two archives retained as-is; two independently changed targets retained despite source deletions."
+    ],
+    "cursor_policy": "Only file-level observations and the validated uncommitted framework test are recorded. Neither the fixed source cutoff nor passing representative tests are a whole-ProjectM success cursor. No cursor for deferred viewport changes or the failed strict ProjectM runner."
+  },
   "plscriptasync_target_only_worktree_overlay": {
     "snapshot_id": "plscriptasync-target-acyclic-value-20261208",
     "verified_at": "2026-12-08T06:30:44Z",
