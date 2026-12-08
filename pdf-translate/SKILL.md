@@ -3,9 +3,11 @@ name: pdf-translate
 description: 本机 PDFMathTranslate (pdf2zh) 论文 PDF 翻译工具的安装与使用。保留公式/图表/目录排版，走 build-api-proxy 网关的 kimi-k3 等自定义 LLM 翻译，输出 mono（纯译文）+ dual（中英对照）两个 PDF。当用户提到翻译PDF、论文翻译、pdf2zh、PDFMathTranslate、双语PDF、PDF翻译、把这篇论文翻成中文、装 pdf2zh、pdf2zh 报错时触发。即使用户只说「帮我翻译这个 PDF」「这篇论文翻一下」「pdf2zh 又挂了」也应触发。
 ---
 
-# pdf-translate — PDFMathTranslate 本机翻译
+# pdf-translate — 本机书籍翻译（PDF / EPUB）
 
 本机已安装 pdf2zh（uv tool 隔离环境），命令 `pdf2zh`；封装脚本 `pdf2zh-kimi` 默认走 build-api-proxy 网关的 kimi-k3。
+
+**EPUB 不走 pdf2zh**：用 bilingual_book_maker（bbm），见 [references/epub.md](references/epub.md)——每次转换前先 `git pull --ff-only` 把仓库更到最新（有冲突按该文档解），再走命令。
 
 ## 快速使用
 
@@ -19,6 +21,7 @@ pdf2zh-kimi -i                 # Web GUI（http://localhost:7860）
 
 ## 详细参考（按需读取）
 
+- **EPUB 双语翻译（bbm）**：[references/epub.md](references/epub.md)——仓库与 venv、每次转换前的更新与冲突处理、k3.1-pro 命令、凭据来源、排障
 - **安装/重装/升级后修复**：[references/install.md](references/install.md)——uv tool 安装、两个必须钉版的依赖、temperature 补丁（升级后丢失须重打）、验证步骤
 - **翻译配置与排障**：[references/translate.md](references/translate.md)——openailiked 服务环境变量、模型选择（kimi-k3 vs deepseek-v4-flash）、凭据来源、常见问题
 
