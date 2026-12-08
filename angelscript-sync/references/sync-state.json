@@ -7,7 +7,8 @@
     "source_primary_latest_submitted_cl": 158074,
     "target_git_head": "070f51c9877bfda09b4b8645e1f2d7207b1bdf30",
     "note": "The 158074 engine merge previously pending is now in commit be4d9d0d71d9. Full audit: 388/393 EOL-equal; the 5 reviewed differences are #if-equivalent code or target-superset docs; GAS 48/48 equal.",
-    "manifest": "forward-gap-audit-20261208-manifest.json"
+    "manifest": "forward-gap-audit-20261208-manifest.json",
+    "target_git_commit_containing_158074_engine_merge": "be4d9d0d71d98eef93da8f7c3368ed1b5c8156f9"
   },
   "verified_at": "2026-12-07T09:09:53Z",
   "latest_scoped_forward_sync": {
