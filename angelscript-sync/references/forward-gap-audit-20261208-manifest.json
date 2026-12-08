@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "snapshot_id": "as-forward-gap-audit-20261208",
+  "verified_at": "2026-12-08T09:20:00Z",
+  "direction": "maindev_to_unrealengine_angelscript",
+  "source": {
+    "p4_client": "SunLaibing_MainDev_9897",
+    "have_equals_head": true,
+    "opened_in_scope": 0,
+    "engine_plugin_latest_cl": 158074,
+    "plscriptasync_latest_cl": 158074,
+    "plautomationframework_latest_cl": 147939
+  },
+  "target": {
+    "git_head": "070f51c9877bfda09b4b8645e1f2d7207b1bdf30",
+    "commit_containing_changes": null
+  },
+  "audit": {
+    "method": "Full live-file content diff per scope; source-head-in-target-Git-history check; git merge-file three-way from the newest byte-identical source revision; remaining adapted files reviewed by diff.",
+    "engine": {
+      "live": 393,
+      "equal_eol": 388,
+      "different": 5,
+      "missing": 0,
+      "result": "No missing logic: 3 code files are #if-equivalent, 2 docs are target supersets."
+    },
+    "gas": {
+      "live": 48,
+      "equal_eol": 48
+    },
+    "intentional_not_migrated": [
+      "CL145884 PLAutomationExtension split and Engine/Source/Runtime/Slate IsUsingVirtualCursorForCursorUser (outside plugin scope; PLGameCore keeps its own cursor state).",
+      "CL154110/154116 BuildMenu cursor clip via project UPLCoreGameViewportClient.",
+      "InputTask montage/HUD and DebugTask PLIntTest adaptations.",
+      "Core business Tasks/Utils/Domains/helpers and their SKILL/docs."
+    ]
+  },
+  "entries": [
+    {
+      "path": "ProjectM/Plugins/PLScriptAsync/Source/PLScriptAsync/Public/PLAsyncPrototypeReceiver.h",
+      "action": "merge",
+      "source": "Main/Plugins/PLScriptAsync/Source/PLScriptAsync/Public/PLAsyncPrototypeReceiver.h",
+      "source_revision": "#2",
+      "source_cl": 153464,
+      "reason": "Remove unused receiver LastResumeBackend/ResumeInvocationCount; keep target-only FPLAsyncLifetimeProbe.",
+      "source_lf_sha256": "ebd39cd8a8dbe5d6c2bba1de12d5be2fd4b7747a8e4e5375e63fc0503f2cc8d3",
+      "target_head_sha256": "aa6f4a0fc83aa3e0097b243f62e7ef44bf6774f04ab4b6a191ade6369b25bc31",
+      "target_workspace_sha256": "fa1f88a65d2a6e818a225961e374643161809f174f911017a854f76b68978e3f",
+      "git_status": "modified"
+    },
+    {
+      "path": "ProjectM/Plugins/PLScriptAsync/Source/PLScriptAsync/Private/Tests/PLScriptAsyncHotReloadAwaitCycleTests.cpp",
+      "action": "add",
+      "source": "Main/Plugins/PLScriptAsync/Source/PLScriptAsync/Private/Tests/PLScriptAsyncHotReloadAwaitCycleTests.cpp",
+      "source_revision": "#1",
+      "source_cl": 158074,
+      "reason": "Regression for the already-migrated engine await-cycle hot-reload fix; previously excluded as crash reproduction, now passes. Byte-identical copy.",
+      "source_lf_sha256": "be74be12d88ad52fe4074fa4bc9a4b9e5c006b3eadcb7558c2292c5672aaa53c",
+      "target_head_sha256": null,
+      "target_workspace_sha256": "ced5d36e82f5a47be8a781e24ce3d874afc6b5109e320a8d740af2422b339b95",
+      "git_status": "untracked"
+    },
+    {
+      "path": "ProjectM/Plugins/PLScriptAsync/SKILL.md",
+      "action": "merge_docs",
+      "source": "Main/Plugins/PLScriptAsync/SKILL.md",
+      "source_revision": "#6",
+      "source_cl": 153464,
+      "reason": "Fixture source for LoweredStateMachine/OwnerDestruction, receiver cleanup, cycle regression entry.",
+      "source_lf_sha256": "e81097b95e2259aec475b7aea0384ea348f970478e247665386eafda5e0019b5",
+      "target_head_sha256": "22b492a84318e9e13f76c296784b81aa31c889ec37a96c7499bd270a329ad308",
+      "target_workspace_sha256": "1ae519ed11d03ddea598b16f5d285daf3850c1ba6c465ce8af5dd7c5c03fae35",
+      "git_status": "modified"
+    },
+    {
+      "path": "ProjectM/Plugins/PLScriptAsync/references/architecture-overview.md",
+      "action": "merge_docs",
+      "source": "Main/Plugins/PLScriptAsync/references/architecture-overview.md",
+      "source_revision": "#3",
+      "source_cl": 153464,
+      "reason": "Receiver now Trace-only.",
+      "source_lf_sha256": "dad682f5b6d9901400e89402f4527c99329faaf13167c46bec4870374edbb2c2",
+      "target_head_sha256": "df6bd2bc877d69267605ad5ce46850438fa254a4ef3a07bef6568d0f00102cb5",
+      "target_workspace_sha256": "59e2be1702e386cbfb1768aba8d3feab71c467b3bd1b3ec8e7107e938b906248",
+      "git_status": "modified"
+    },
+    {
+      "path": "ProjectM/Plugins/PLAutomationFramework/references/pitfalls.md",
+      "action": "merge_docs",
+      "source": "Main/Plugins/PLAutomationFramework/references/pitfalls.md",
+      "source_revision": "#7",
+      "source_cl": 144847,
+      "reason": "Background click regression, RoutePointer crash; warnings-as-errors fixture section rewritten to actual code state (Order rename reverted by CL145609 on both sides).",
+      "source_lf_sha256": "2f750cd0f4def46b526a8a8ef305faed25f069fa8b780a831d6211d72a405abf",
+      "target_head_sha256": "077f5590fb3bc84b9499186323eb757c1dc40467a46ad34f6feed71ad0d09c1d",
+      "target_workspace_sha256": "9890757730a4f1adcdef933cf6465426ffab30707cbb74e7213e4bcbefb5b1eb",
+      "git_status": "modified"
+    }
+  ],
+  "concurrent_session_files_preserved": {
+    "note": "Another session migrated CL144847 BackgroundClickTests plus PLAutomationFramework SKILL/mouse-isolation and .GUI data, uncommitted; untouched by this run (hashes re-verified after build/tests).",
+    "files": [
+      {
+        "path": ".GUI/data/skill-sections.json",
+        "workspace_sha256": "8d49026e8c21cc3bfa664cb5e43761cd84e1305bcbef2a75a975f900110bb68c"
+      },
+      {
+        "path": ".GUI/data/skill-stats.json",
+        "workspace_sha256": "61e106c8e87affabe84aceff2c11259435fee4e6b74592c123f553963d57403d"
+      },
+      {
+        "path": ".GUI/data/skill-tagindex.json",
+        "workspace_sha256": "92d347d8240a0122669372011af3c723fefc12fe6aa5f7b4e6cd68b40f0cd9a1"
+      },
+      {
+        "path": "ProjectM/Plugins/PLAutomationFramework/SKILL.md",
+        "workspace_sha256": "3394a1128400126b17ef72c9c1f6f4ba5a2d2c7583457ac99039a47b4d72f1c0"
+      },
+      {
+        "path": "ProjectM/Plugins/PLAutomationFramework/references/mouse-isolation.md",
+        "workspace_sha256": "f81195d075c82be597280182f6a8136b0bc9a2d87693b8282fb9d7247cb912c3"
+      },
+      {
+        "path": "ProjectM/Plugins/PLAutomationFramework/Source/PLAutomationFramework/Private/Tests/PLAutomationBackgroundClickTests.cpp",
+        "workspace_sha256": "5b1e727808d0a788eb46409579226952987122b8cbf40bdcdbf8f5a97bdf7a5e"
+      }
+    ]
+  },
+  "validation": {
+    "build": {
+      "target": "ProjectMEditor Win64 Development",
+      "exit_code": 0,
+      "result": "Succeeded",
+      "actions": 5,
+      "kind": "actual compile+link; UHT regenerated 3 files; receiver gen.cpp no longer has removed fields",
+      "log": "ProjectM/Saved/AngelScriptSync/forward-20261208/build.log"
+    },
+    "native_tests": {
+      "selected": 5,
+      "executed": 5,
+      "passed": 5,
+      "runner_exit": 0,
+      "tests": [
+        "ProjectLungfish.ScriptAsyncSafety.HotReloadAwaitCycle",
+        "ProjectLungfish.PLAutomation.Input.BackgroundButtonClick",
+        "ProjectLungfish.ScriptAsync.LoweredStateMachine",
+        "ProjectLungfish.ScriptAsyncSafety.OwnerDestruction",
+        "ProjectLungfish.ScriptAsync.HotReload.AcyclicCompletedValue"
+      ],
+      "report_dir": "ProjectM/Saved/AngelScriptSync/forward-20261208/native"
+    }
+  },
+  "open_issues": [
+    "PLAutomationCasePhaseTests fixture uses UPROPERTY Order, ambiguous with GetOrder under bWarningsAsErrors. MainDev has bWarningsAsErrors=True, so its CasePhase suite is exposed (CL145609 reverted the CL144847 rename). Not changed in either repo.",
+    ".GUI/data navigation not regenerated in this run to avoid overwriting the concurrent session edits."
+  ]
+}

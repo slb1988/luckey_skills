@@ -1,5 +1,33 @@
 {
   "schema_version": 1,
+  "latest_forward_gap_audit_20261208": {
+    "snapshot_id": "as-forward-gap-audit-20261208",
+    "verified_at": "2026-12-08T09:20:00Z",
+    "direction": "maindev_to_unrealengine_angelscript",
+    "status": "validated_pending",
+    "scope": "ProjectM PLScriptAsync/PLAutomationFramework gap closure after full audit of Engine and ProjectM scopes",
+    "target_git_head_before_and_after": "070f51c9877bfda09b4b8645e1f2d7207b1bdf30",
+    "target_git_commit_containing_changes": null,
+    "manifest": "forward-gap-audit-20261208-manifest.json",
+    "manifest_sha256_lf": "0b3cb3e24a8e1c44d29b13ce5e6e75d657f884cedbfcc27124f405ffe5b7d22d",
+    "counts": {
+      "add": 1,
+      "modify": 4,
+      "delete": 0
+    },
+    "source_cls_closed": [
+      144847,
+      153464,
+      158074
+    ],
+    "validation": {
+      "build_exit": 0,
+      "result": "Succeeded",
+      "native_selected": 5,
+      "native_passed": 5
+    },
+    "cursor_policy": "Workspace-only evidence; record a Git commit only after the user commits. Concurrent-session files listed in the manifest are not part of this run."
+  },
   "latest_remaining_project_forward_sync": {
     "snapshot_id": "project-remainder-forward-158711-070f51c9877b",
     "verified_at": "2026-12-08T08:59:05Z",

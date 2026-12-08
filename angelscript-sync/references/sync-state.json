@@ -1,5 +1,14 @@
 {
   "schema_version": 1,
+  "latest_engine_full_audit_20261208": {
+    "verified_at": "2026-12-08T09:20:00Z",
+    "direction": "maindev_to_unrealengine_angelscript",
+    "status": "verified_no_missing_engine_payload",
+    "source_primary_latest_submitted_cl": 158074,
+    "target_git_head": "070f51c9877bfda09b4b8645e1f2d7207b1bdf30",
+    "note": "The 158074 engine merge previously pending is now in commit be4d9d0d71d9. Full audit: 388/393 EOL-equal; the 5 reviewed differences are #if-equivalent code or target-superset docs; GAS 48/48 equal.",
+    "manifest": "forward-gap-audit-20261208-manifest.json"
+  },
   "verified_at": "2026-12-07T09:09:53Z",
   "latest_scoped_forward_sync": {
     "snapshot_id": "as-engine-forward-505fh2_y",
