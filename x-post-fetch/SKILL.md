@@ -28,13 +28,26 @@ python .claude/skills/x-post-fetch/scripts/fetch_x.py <帖子 URL 或数字 id> 
 的 status 链接（带 `?s=20` 等参数也可以），以及纯数字 id。退出码：0 成功；2 帖子不存在、私密或被删；
 1 网络或参数错误。仅依赖 Python 标准库。
 
+若分享链接是 `x.com/<user>/article/<帖子 ID>`，给脚本传末尾的帖子 ID，或改用 `x.com/<user>/status/<同一 ID>`。
+`x.com/i/article/<文章 ID>` 中的是 `article.id`，不一定与帖子 ID 相同。
+
 ## 输出内容
 
 - 作者、链接、时间、互动数、回复对象、Community Note
 - 正文、图片和视频的直链
 - **X Article 长文**：标题、封面图，正文按段落、标题、有序/无序列表、引用、代码块渲染，
-  保留粗体/斜体和内联链接；正文中的图片按 `media_entities` 换成直链
+  保留粗体/斜体和内联链接；正文图片和内嵌视频都以 `![media](直链)` 输出
 - 引用帖（标为 `Quoted post:`），以及 `--parents` 取到的上游帖子
+
+## 保存长文内嵌视频
+
+浏览器里的 `.m4s` 是播放分片。即使帖子没有 `tweet.media`，FxTwitter 的 `tweet.article.media_entities[]` 仍可能提供完整 MP4。
+若 Markdown 里已是 MP4 直链，直接下载即可，无需拼接或转码。要从 `--json-out post.json` 导出的帖子数组中选版本，可用 `jq` 按媒体项取码率最高的 MP4（每段一行，没有 MP4 就跳过）：
+
+```bash
+jq -r '.[].article.media_entities[]? | .media_info.variants // [] |
+  map(select(.content_type == "video/mp4" and .url)) | max_by(.bit_rate // 0) | .url // empty' post.json
+```
 
 ## 工作方式
 
