@@ -1,337 +1,75 @@
 [
  {
-  "memory_id": "01a1dcc6-d9f5-7358-9a60-b51c6ae80335",
-  "session_id": "pi:obsidianvault:01a1dcaf-fb20-76d7-995b-3862cc78f6b6",
+  "memory_id": "01a2522e-ad7c-76ea-9bf7-253dbc9485d3",
+  "session_id": "claude:maindev:3fd153e0-4b6f-4f3f-8a9d-936cf8ae7418",
   "session_version": null,
   "scope_type": "project",
-  "group_id": "project:obsidianvault",
-  "status": "preview_pending",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-11-15T15:51:44.218560Z",
-  "snapshot_token": "rs1:cc4bb0b4903f55d9b0152676d6a280d430ef97695e11c04e0771181c68155d42",
-  "review_id": "01a1dfe7-a815-7fae-b486-977895f7b8e1",
-  "project_id": "obsidianvault",
-  "memory_type": "session_summary",
-  "summary": "iphone 手机能同时支持多个 vpn么？ shadowrocket + wireguard，特定ip段走后者，现在的问题是单个都能用，但开启一个另外一个就会",
-  "created_at": "2026-11-15T15:51:03.426478Z",
-  "entity_count": 0,
-  "edge_count": 0,
-  "novelty": {
-   "status": "completed",
-   "admission": "evolution",
-   "rationale": "候选 1/2 已覆盖 iOS 双 VPN 互斥结论与 Shadowrocket WG 节点配置步骤，但新记忆增加了历史未覆盖的长期事实：WG 节点测速超时不等于故障、把 WG 节点误选为全局路由会导致全网断、订阅配置与本地配置是两份文件易改错、服务端 sudo wg show 看 handshake/transfer 是决定性判据、密钥 44 字符以 = 结尾可被粘贴截断。这些是对同一方案的新增排障边界，构成 REFINES 型演进。"
-  },
-  "distilled_content": "首个用户目标：iphone 手机能同时支持多个 vpn么？ shadowrocket + wireguard，特定ip段走后者，现在的问题是单个都能用，但开启一个另外一个就会自动失效关闭，但mac上是可以的。最近用户目标：[Interface] PrivateKey = SDQDHExaY7+NhveL7e87pWmDXeqCq13mwYWrw8diOnw= Address = 10.77.77.2/24 DNS = 223.5.5.5 [Peer] PublicKey = y5CRahlF+49ne0/fb+hLZMr7Xj1MswerLYf+F9AI+mI= Endpoint = 81.68.211.31:51820 AllowedIPs = 10.77.77.0/24 PersistentKeepalive = 25 配置是这样，你帮我整理个可以照抄的配置。会话结果：Mac 上没装 wireguard-tools，没法帮你算派生公钥，跳过。基于截图和现有信息，结论如下： ## 节点页本身填得没问题 私钥/公钥前缀和你 WG App 的配置一致，无 PSK 也一致，MTU 1420、心跳 30 都行。DNS 那栏建议清空（分流场景用不上，不影响握手，纯粹是少一个变量）。 所以问题大概率不在这一页，而在**\"怎么判断连不上\"和\"规则有没有生效\"**。按可能性从高到低查： ## 1. 先排除两种\"假连不上\" - **节点测速超时 ≠ 坏了**：WG 是 UDP 无连接协议，没有流量经过就不会握手，Shadowrocket 首页的延迟测试对 WG 节点不可靠。**以实际访问 `10.77.77.x` 为准，别看测速。** - **不要把 WG 节点选成当前代理节点**：首页「全局路由」保持**配置**，节点选择保持你原来的机场节点。如果把 WG-腾讯云 点成了全局节点，所有流量都被塞进只认 `10.77.77.0/24` 的隧道 → 直接全网断，看起来就是\"连不上\"。 ## 2. 确认规则落在正在用的配置上 - 配置页看**当前生效的是哪个配置文件**，规则必须加在那一份里（订阅远程配置和本地 default 配置是两份，改错文件是最常见的坑）。 - 确认有 `IP-CIDR,10.77.77.0/24 → WG` 这条规则，且排在 FINAL 类兜底规则之前；WG 组里确实有 WG-腾讯云 节点。 - 改完后把 Shadowrocket 总开关**关掉重开**一次。 ## 3. 正确的验证方式 Safari 直接访问 NAS 管理页 `http://10.77.77.6`（带上你平时用的端口），同时看 Shadowrocket「数据」页里 WG-腾讯云 节点有没有字节数增长。有流量 = 握手成功。 ## 4. 决定性证据：服务端一条命令 腾讯云控制台 → 服务器 → 网页登录（VNC/Workbench），跑： ```bash sudo wg show ``` 看 `10.77.77.2` 这个 peer： - **`latest handshake` 是近期时间、`transfer` 双向非零** → WG 层已通，问题纯在 Shadowrocket 分流规则，回第 2 步查。 - **没有 handshake** → 握手没建立。WG App 用同一把私钥能连，说明密钥对本身没问题，那最可能是**粘贴时被截断或带了空格/换行**——把私钥、公钥两栏清空，重新完整粘贴（都是 44 字符、以 `=` 结尾）。 最后确认一下你说的\"连不上\"具体是哪种：Shadowrocket 一开**整个网都断了**？还是**只有 10.77.77.x 不通**、其它正常？还是只是节点列表里**测速显示超时**？三种现象指向完全不同，按上面的分支走基本能定位。",
-  "proposed": {},
-  "flags": [
-   {
-    "check": "preview_pending",
-    "severity": "escalate",
-    "detail": "审核状态 preview_pending，preview_attempts=0；需核对预览生命周期"
-   },
-   {
-    "check": "empty_preview",
-    "severity": "escalate",
-    "detail": "预览为空；curated 不可用，只能 original 或人工看正文"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "审核状态 preview_pending，preview_attempts=0；需核对预览生命周期",
-    "预览为空；curated 不可用，只能 original 或人工看正文"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a1dd78-fbb0-7d83-8dce-5596ee98445b",
-  "session_id": "claude:matcha:87593c64-19ff-4437-a669-a32ba66f5661",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:matcha",
+  "group_id": "project:maindev",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-11-15T15:51:39.039346Z",
-  "snapshot_token": "rs1:ffd162d4dc2ab411754197a9fdcce722c2531c038be2c5327d5e9646918d08d8",
-  "review_id": "01a1dfe7-a7eb-7ca3-9688-4e1b30529c2f",
-  "project_id": "matcha",
-  "memory_type": "session_summary",
-  "summary": "[Image #1] 表格或csv对比，下面红色箭头的部分，也要支持鼠标操作，可以左右扩大缩小单元格，方便查看，另外也要支持选中单元格切换当前的焦点，和上面的要",
-  "created_at": "2026-11-15T15:51:03.383188Z",
-  "entity_count": 2,
-  "edge_count": 1,
-  "novelty": {
-   "status": "processing",
-   "admission": null,
-   "rationale": "历史知识比对进行中"
-  },
-  "distilled_content": "首个用户目标：[Image #1] 表格或csv对比，下面红色箭头的部分，也要支持鼠标操作，可以左右扩大缩小单元格，方便查看，另外也要支持选中单元格切换当前的焦点，和上面的要联动，还有其他的一些常用特性，要都满足，执行 spec 修改方案，我来review。最近用户目标：Base directory for this skill: D:\\Github\\Matcha\\.claude\\skills\\openspec-propose Propose a new change - create the change and generate all artifacts in one step. **Planning boundary**: This workflow creates planning artifacts only. The user request that selected or triggered this workflow authorizes planning only, even if it asks to build or fix something. Do not edit project code. After the planning artifacts are complete, stop. Do not start implementation in the same response, even if the initial request asks for it. Wait for a new user request after the artifacts are presented; then start the apply workflow. I'll create a change with the artifacts your schema defines. With the default spec。会话结果：我写好了 spec 修改方案 `openspec/changes/table-details-interaction/`，`openspec validate --strict` 通过。这次只写了规划文档，代码没动，等你 review。 **现状：** 底部对照条（`crates/bc-gui/src/table/details.rs`）现在只负责画，没有任何鼠标交互。列宽和水平滚动直接用上方网格的，最底下那条 16px 的带子只是个占位符。 **方案内容**（在 `table-compare-view` 里新增 5 条需求）： 1. **调列宽**：拖列头边界调宽窄（最小 20px，鼠标悬停时变成左右调整光标）。双击边界会按当前行左右两格的内容自动适配宽度。 2. **独立水平滚动**：占位带改成真的横向滚动条，鼠标在对照条上滚滚轮只滚对照条。当前列一变（不管是哪种操作导致的），对照条自动滚到能看见这一列；你手动拖开之后不会被拽回去。 3. **点选单元格，和上面联动**： - 单击某一侧的格子，就切到那一侧、选中这一格，键盘焦点交给上方网格，上方网格也滚到这一格。之后方向键可以接着用。 - Shift+单击：在当前行里扩展选区。 - 单击列头：在当前这一侧选中这一列。 - 上方网格的选区在对照条里也用选中色显示。 - \"Align With\" 正在选对侧行的时候，点对照条也算数。 4. **双击编辑、右键菜单**：双击一格等于在上方网格里编辑这一格；右键弹出的菜单和该侧网格的右键菜单一样。 5. **悬停看全文**：格子里的字被截断或者有换行时，鼠标悬停弹出完整内容，保留换行，最多显示 4000 字符。 **这次不做：** 对照条里按字符高亮差异、拖动调整对照条高度或自动换行、选中格子里的一部分文字、把列宽存进会话文件。 **需要你拍板的一点**（`design.md` D1）：我选的是对照条的列宽**单独记**。在对照条里拉宽某一列不会影响上方网格；没在对照条里调过的列还是跟着上方网格走。`Resize Columns to Fit`、切换 sheet、重新加载都会让对照条的列宽恢复跟随。这样选的理由是：拉宽对照条通常就是为了看清这一格，跟着把上方网格也撑宽反而碍事。如果你更希望上下两边始终一起变，实现会更简单，只需要改 spec 里两个场景，告诉我就行。 **文件：** - `proposal.md`：为什么做、做哪些、影响范围 - `specs/table-compare-view/spec.md`：5 条需求，共 14 个场景 - `design.md`：怎么实现。上下列宽怎么分开记、加一个按像素滚动的横向滚动条、对照条的点击和右键全部复用上方网格现有的处理逻辑、自动适配和悬停提示怎么做 - `tasks.md`：6 组共 13 项任务，每项都写明怎么验证 `CHANGELOGS.md` 和 feature 文档放在实现阶段一起更新（tasks 1.1 / 6.2）。review 没问题的话，跑 `/opsx:apply` 或者直接让我开始实现就行。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "bc-gui",
-     "type": "Project",
-     "summary": "Matcha 仓库中的 Rust GUI crate（crates/bc-gui），提供表格对比视图。底部对照条模块位于 crates/bc-gui/src/table/details.rs，现状仅负责绘制，列宽与水平滚动直接复用上方网格，最底部 16px 带子只是占位符，无任何鼠标交互。"
-    },
-    {
-     "name": "table-details-interaction",
-     "type": "Concept",
-     "summary": "openspec 规划变更（openspec/changes/table-details-interaction/），为 bc-gui 表格对比底部对照条规划鼠标交互能力：拖列头边界调宽（最小 20px、双击按内容自适应）、占位带改为独立横向滚动条并在当前列变化时自动滚动可见、单击/Shift+单击/列头点选并与上方网格选区和键盘焦点联动、双击编辑与右键菜单复用上方网格逻辑、截断或含换行的文本悬停显示全文（最多 4000 字符）。已通过 openspec validate --strict；仅产出规划文档、未改代码，截至会话结束等待用户 review。明确范围外：对照条字符级差异高亮、高度调整与自动换行、部分文字选中、列宽持久化到会话文件。design.md D1 中助手建议对照条列宽独立于上方网格记录（未手动调过的列跟随上方网格，Resize Columns to Fit/切 sheet/重载后恢复跟随），该选择尚无用户拍板，属助手提案而非已定决策。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "table-details-interaction",
-     "target": "bc-gui",
-     "name": "APPLIES_TO",
-     "fact": "table-details-interaction 是针对 bc-gui 表格对比视图底部对照条（crates/bc-gui/src/table/details.rs）的 openspec 规划变更，含 5 条需求共 14 个场景，已通过 openspec validate --strict，仅产出规划文档未实现代码，截至会话结束等待用户 review 后才进入实现阶段。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "bc-gui",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "d19a7328-cc35-4c5e-b7f6-e5941bafab67",
-        "canonical_name": "bc-gui",
-        "match_basis": "exact",
-        "created_at": "2026-11-06T17:20:26.339142000+00:00",
-        "group_id": "project:matcha",
-        "summary": "bc-gui 是 matcha 的 Rust GUI crate（包名 bc-gui，二进制 matcha.exe / Hex Compare），位于 crates/bc-gui，基于 egui/eframe 实现 Beyond Compare 风格对比，包含文本/表格/Hex 比较、文件夹比较与同步、文本/表格合并、Home 等 8 个视图。path bar 位于 crates/bc-gui/s"
-       }
-      ]
-     },
-     {
-      "input_name": "table-details-interaction",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [
-   {
-    "check": "novelty_not_completed",
-    "severity": "escalate",
-    "detail": "novelty 分析未完成：processing（批准会 fail-closed）"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "novelty 分析未完成：processing（批准会 fail-closed）"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a1dfdd-8fab-7606-973a-b82ed12d735d",
-  "session_id": "pi:obsidianvault:01a1df57-68ae-7710-9f04-143e7364db58",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:obsidianvault",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-11-15T15:41:24.305985Z",
-  "snapshot_token": "rs1:d3cf831b618294c0a5e88392f363c5c20fa899819ff1b1fb89cbc9b72dd35437",
-  "review_id": "01a1dfdd-c8b3-7c38-a248-1e9ef7155001",
-  "project_id": "obsidianvault",
-  "memory_type": "session_summary",
-  "summary": "download [pdf] the 5 types of wealth",
-  "created_at": "2026-11-15T15:40:16.415831Z",
-  "entity_count": 4,
-  "edge_count": 3,
-  "novelty": {
-   "status": "completed",
-   "admission": "evolution",
-   "rationale": "新记忆包含明确演进：将 libgen.la 列入死通道（替代 rank1 旧结论）、宣布爬书 skill 已建成（替代 rank3『没有现成 skill』的旧状态），且新增了历史候选未覆盖的 archive.org API 回退、死通道清单、校验四件套等新事实。"
-  },
-  "distilled_content": "首个用户目标：download [pdf] the 5 types of wealth。最近用户目标：创建一个 book-downloader skill，用来记录之前的上下文精华提炼，确保下次能快速上手 --- [workflows mode armed. Decide first: if this message is。会话结果：✅ **book-downloader skill 已创建并推送完成** ## 产出 ``` .claude/skills/book-downloader/ ├── SKILL.md # 主流程：libgen 搜索 → 快速判生死 → archive.org 回退 → 校验 └── references/ └── channel-playbook.md # 2026-11-15 完整排障记录（按需查阅） ``` **核心精华**（下次 30 秒上手）： - **通道优先级**：libgen.com.de 搜索（curl 友好）→ 下载只做 5 秒 HEAD 探测判生死 → 故障立刻转 **archive.org API 回退**（本次唯一活路，已验证） - **网络事实**：shell 恒走代理（`--noproxy '*'` 才真直连）、DNS 污染（198.10.x 假地址 → DoH+`--resolve`）、机场 SNI 黑名单（AA/library.lol 全节点断连，换节点无用） - **死通道清单**：libgen.la/.li/.gs/.is/.ee、z-lib、oceanofpdf、Bing 等全部记录在案，附「一个月后须重新探测」的过期提醒 - **校验四件套**：`file -b` / 对 metadata size / `unzip -l` / `qlmanage` 缩略图目视确认 ## 已做检查与提交 - ✅ `quick_validate.py` 通过（修掉了 description 里的尖括号） - ✅ 敏感信息扫描干净（Clash secret 只写\"从 config.yaml 读\"，未硬编码） - ✅ skills submodule commit `7a966eb` + 主仓库指针 `3ae098f1`，均已推送 origin/main **过程中一个插曲**：主仓库 rebase 时 autostash 弹出与远端 .team 迁移重构冲突，经查 stash 里的本地改动是迁移前的过期状态（引用文件已不存在），已按远端版本解决；原 stash 内容备份在 `/tmp/team-stash-backup/autostash.patch`，stash 条目保留未删，你确认无用后可自行 `git stash drop`。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "book-downloader",
-     "type": "Tool",
-     "summary": "Claude skill，位于 .claude/skills/book-downloader/，应用户要求创建以沉淀书籍下载排障经验、确保下次快速上手；含主流程 SKILL.md（libgen 搜索 → 快速判生死 → archive.org 回退 → 校验）与 references/channel-playbook.md（2026-11-15 完整排障记录）；已创建并推送 origin/main；敏感信息未硬编码，Clash secret 只写明从 config.yaml 读取。"
-    },
-    {
-     "name": "book-download-channel-strategy",
-     "type": "Convention",
-     "summary": "书籍下载通道优先级策略：libgen.com.de 搜索（curl 友好）优先，下载前只做 5 秒 HEAD 探测判生死，故障立刻回退 archive.org API（2026-11-15 会话中验证为当时唯一活路）；死通道清单记录在案：libgen.la/.li/.gs/.is/.ee、z-lib、oceanofpdf、Bing，并附「一个月后须重新探测」的过期提醒。"
-    },
-    {
-     "name": "book-download-validation-checklist",
-     "type": "Convention",
-     "summary": "下载文件校验四件套：file -b 识别真实文件类型、对比 metadata size、unzip -l 检查内容结构、qlmanage 生成缩略图目视确认。"
-    },
-    {
-     "name": "download-network-constraints",
-     "type": "Concept",
-     "summary": "用户网络环境对下载工具的诊断事实（2026-11-15 排障记录）：shell 流量恒走代理，加 --noproxy '*' 才是真直连；存在 DNS 污染返回 198.10.x 假地址，须用 DoH 加 --resolve 绕过；机场 SNI 黑名单导致 AA、library.lol 全节点断连，换节点无用。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "book-downloader",
-     "target": "book-download-channel-strategy",
-     "name": "IMPLEMENTS",
-     "fact": "book-downloader 的下载流程实现通道优先级策略：先用 libgen.com.de 搜索，下载前仅做 5 秒 HEAD 探测判生死，故障立即回退 archive.org API，该回退在 2026-11-15 会话中验证为当时唯一可用通道。"
-    },
-    {
-     "source": "book-downloader",
-     "target": "book-download-validation-checklist",
-     "name": "IMPLEMENTS",
-     "fact": "book-downloader 在下载完成后执行校验四件套：file -b 识别类型、对比 metadata size、unzip -l 检查结构、qlmanage 缩略图目视确认。"
-    },
-    {
-     "source": "download-network-constraints",
-     "target": "book-downloader",
-     "name": "APPLIES_TO",
-     "fact": "book-downloader 的快速判生死与 archive.org 回退设计基于用户网络环境约束：shell 恒走代理需 --noproxy '*' 才真直连、DNS 污染返回 198.10.x 假地址需 DoH 加 --resolve、机场 SNI 黑名单致 AA 与 library.lol 全节点断连。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "book-downloader",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "book-download-channel-strategy",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "book-download-validation-checklist",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "download-network-constraints",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [],
-  "suggestion": {
-   "action": "approve",
-   "auto": true,
-   "content_mode": "curated",
-   "removals": [],
-   "reasons": [
-    "确定性检查全过"
-   ]
-  }
- },
- {
-  "memory_id": "01a1dba7-b326-7029-ae0b-3a4ff88ee0f0",
-  "session_id": "pi:matcha:01a1da14-cbdf-7247-823e-ff5ea625a3d4",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:matcha",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-11-14T20:06:50.873550Z",
-  "snapshot_token": "rs1:2fe838d871f4d88a3a427d5d1b9ff1dd13e652b95ce139c5b9dcd511619fe5d3",
-  "review_id": "01a1dbaa-b56b-7d10-b629-473d9a58a461",
-  "project_id": "matcha",
+  "updated_at": "2026-12-07T20:40:14.604454Z",
+  "snapshot_token": "rs1:f38243df4620f1a51254a3530f33716615a5140e634798ca93fd4b052aa9be85",
+  "review_id": "01a2523b-5916-7740-a09c-747774ea6ed7",
+  "project_id": "maindev",
   "memory_type": "dream_lesson",
-  "summary": "表格三方合并视图真实文件驱动修复链：键推断、横向滚动与选中格可见、长单元格查看",
-  "created_at": "2026-11-14T20:06:00.278278Z",
-  "entity_count": 4,
-  "edge_count": 3,
+  "summary": "UE-AS 热更新编译失败：分轮编译中 await 签名绑定早于类型替换（修复 CL 158030）",
+  "created_at": "2026-12-07T20:39:10.847565Z",
+  "entity_count": 3,
+  "edge_count": 2,
   "novelty": {
    "status": "completed",
    "admission": "duplicate",
-   "rationale": "新记忆三个层面的根因与修复（空白键退化为整行作键及容忍全空键推断；手绘共享滚动模型缺横向滚动条及逐窗格独立横向滚动+ensure_visible；tooltip 4000 字截断+底部详情条与焦点保护）均已被候选 rank1、rank2、rank3 的会话摘要完整覆盖，未增加新条件、边界、原因或决策，故判定 duplicate。"
+   "rationale": "新记忆包含的长期事实有三项：①根因机制（分轮编译中 async lowering 在 Stage-2 匹配 await 签名、早于统一类型替换，触发条件与冷启动不触发）——rank1 已完整记录同一机制、触发条件、循环依赖诱因与冷启动说明；②修复状态（已本地复现并修复，CL 158030 pending、未提交、未跑 PreCheckin）——rank2 已记录同一 CL 号的复现、修复与未提交状态，且更详细；③19:02 崩溃未复现、此修复不算解决崩溃——rank2 原文已有相同结论。每项事实均被 CONFIRMS 关系覆盖，无新增条件、边界、原因或决策。"
   },
-  "distilled_content": "同一 EquipmentDefinitionTable.xlsx 暴露的三层问题与修复：1) 差异不显示/对比不对：第 1 列 Name 含 545 个空白分隔行导致键唯一性<100%，键推断退化为整行作键，单元格改动被显示成删行+增行；修复为容忍全空键的单列推断（非空键三方各自唯一且与 center 重合过半即取），空白键行按序配对。2) 列多看不到：滚动是手绘共享模型、只有竖向滚动条且 ensure_visible 只管纵向；新增横向滚动条组件 show_horizontal，后升级为逐窗格独立横向滚动（滚轮只滚指针下窗格），纵向仍四窗格共用保证行对齐；方向键/导航/打开落点按各窗格宽度 ensure_visible，落点精确到区段第一个改动格（如 R964 C11），手动滚轮不被吸回（有测试锁定）。3) 单元格太长看不全：悬停 tooltip（自动换行、4000 字截断）+ 底部详情条完整显示可复制；详情条持焦时方向键/Delete 留给文本操作不误删输出格。每步均真实文件截图验证+新增测试+文档同步。",
+  "distilled_content": "根因（已本地复现并修复，CL 158030 pending、未提交、未跑 PreCheckin）：热更新分多轮编译，第一轮只编改动文件，依赖模块下一轮补编，所有轮结束后才统一替换旧类型为新类型；普通调用 Stage-3 才匹配签名不受影响，但 async lowering（BindAwait → CompileExpression）在每轮 Stage-2 就匹配 await 调用签名，此时未重编模块仍是旧类型。触发条件：重编模块 M 里有 await S::F(T,C)，F 定义在本轮未重编的模块 S，且参数类型是 M 声明的类；共享基础文件反向引用各测试派生类形成循环依赖会放大。报错 No matching signatures，期望与实际是同名类的新旧两版本。冷启动只编一轮不触发。注意：19:02 那次崩溃未复现，此修复不能算解决崩溃。",
   "proposed": {
    "entities": [
     {
-     "name": "table-diff-tool",
-     "type": "Project",
-     "summary": "表格/Excel 差异对比工具，支持三方（left/center/right）文件对比与多窗格 diff 视图。曾因 EquipmentDefinitionTable.xlsx 暴露三层问题并完成修复：空白分隔行导致键推断退化、缺少横向滚动、长单元格内容看不全。修复均经真实文件截图验证、新增测试并同步文档。"
+     "name": "hot-reload-multi-round-compile",
+     "type": "Concept",
+     "summary": "热更新分多轮编译机制:第一轮只编改动文件,依赖模块下一轮补编,所有轮结束后才统一替换旧类型为新类型。普通调用 Stage-3 才匹配签名,不受此机制影响。"
     },
     {
-     "name": "blank-key-tolerant-key-inference",
+     "name": "async-lowering-stage2-signature-mismatch",
      "type": "Concept",
-     "summary": "table-diff-tool 中容忍全空键的单列键推断机制：当某列非空键在三方各自唯一且与 center 重合过半即取该列为键，空白键行按序配对，避免键唯一性不足时退化为整行作键。"
+     "summary": "async lowering (BindAwait → CompileExpression) 在每轮 Stage-2 就匹配 await 调用签名,此时未重编模块仍是旧类型,导致 No matching signatures 报错(期望与实际是同名类的新旧两版本)。触发条件:重编模块 M 里有 await S::F(T,C),F 定义在本轮未重编的模块 S,且参数类型是 M 声明的类;共享基础文件反向引用各测试派生类形成循环依赖会放大。冷启动只编一轮不触发。"
     },
     {
-     "name": "per-pane-horizontal-scrolling",
+     "name": "await-signature-stage2-fix",
      "type": "Concept",
-     "summary": "table-diff-tool 的滚动机制：在原手绘共享滚动模型上先新增横向滚动条组件 show_horizontal，后升级为逐窗格独立横向滚动（滚轮只滚指针下窗格），纵向滚动四窗格共用以保证行对齐；ensure_visible 按各窗格宽度计算横纵落点，且手动滚轮位置不被导航吸回。"
-    },
-    {
-     "name": "cell-content-tooltip-detail-bar",
-     "type": "Concept",
-     "summary": "table-diff-tool 的长单元格查看机制：悬停 tooltip 自动换行、4000 字截断，底部详情条完整显示内容且可复制；详情条持焦时方向键/Delete 留给文本操作，不误删输出格。"
+     "summary": "针对 async lowering Stage-2 签名匹配问题的修复,已本地复现并修复,但截至会话结束仍 pending、未提交、未跑 PreCheckin。19:02 那次崩溃未复现,此修复不能算解决崩溃。"
     }
    ],
    "edges": [
     {
-     "source": "table-diff-tool",
-     "target": "blank-key-tolerant-key-inference",
-     "name": "IMPLEMENTS",
-     "fact": "键推断容忍全空键：EquipmentDefinitionTable.xlsx 第 1 列 Name 含 545 个空白分隔行使键唯一性低于 100%，原实现退化为整行作键导致单元格改动显示成删行+增行；修复后非空键在 left/center/right 三方各自唯一且与 center 重合过半即取该列为键，空白键行按序配对。"
+     "source": "async-lowering-stage2-signature-mismatch",
+     "target": "hot-reload-multi-round-compile",
+     "name": "CAUSED_BY",
+     "fact": "async lowering Stage-2 签名匹配问题的根因是热更新分多轮编译机制:async lowering 在每轮 Stage-2 就匹配签名,而未重编模块仍是旧类型,导致同名类的新旧两版本不匹配。"
     },
     {
-     "source": "table-diff-tool",
-     "target": "per-pane-horizontal-scrolling",
-     "name": "IMPLEMENTS",
-     "fact": "滚动机制升级：原滚动为手绘共享模型、只有竖向滚动条且 ensure_visible 只管纵向；先新增横向滚动条组件 show_horizontal，后改为逐窗格独立横向滚动（滚轮只滚指针下窗格），纵向仍四窗格共用保证行对齐；方向键/导航/打开落点按各窗格宽度 ensure_visible，落点精确到区段第一个改动格（如 R964 C11），手动滚轮不被吸回并有测试锁定。"
-    },
-    {
-     "source": "table-diff-tool",
-     "target": "cell-content-tooltip-detail-bar",
-     "name": "IMPLEMENTS",
-     "fact": "长单元格查看方案：悬停 tooltip 自动换行并以 4000 字截断，底部详情条完整显示内容且支持复制；详情条持焦时方向键/Delete 按键留给文本操作，不误删输出格。"
+     "source": "await-signature-stage2-fix",
+     "target": "async-lowering-stage2-signature-mismatch",
+     "name": "PLANS_TO_IMPLEMENT",
+     "fact": "await 签名 Stage-2 匹配问题的修复已本地复现并修复,但截至会话结束仍 pending、未提交、未跑 PreCheckin,尚无提交确认;19:02 那次崩溃未复现,此修复不能算解决崩溃。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "table-diff-tool",
+      "input_name": "hot-reload-multi-round-compile",
       "status": "new",
       "candidates": []
      },
      {
-      "input_name": "blank-key-tolerant-key-inference",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "55a15ad2-382c-474b-9311-acd346398bd5",
-        "canonical_name": "blank-key-tolerant-key-inference",
-        "match_basis": "exact",
-        "created_at": "2026-11-14T14:31:51.579157000+00:00",
-        "group_id": "project:matcha",
-        "summary": "bc-merge-tool 的表格合并引擎（bc-engine-table/merge.rs）采用 blank-key-tolerant-key-inference 规则：非空键在三方各自唯一且与 center 重合过半即取该单列作键，空白键行（分隔行）按序配对；该规则修复了因第 1 列 Name 含 545 个空白分隔行导致唯一性不足、推断退化为整行作键，从而一处单元格改动被误显示为删行+增行的"
-       }
-      ]
-     },
-     {
-      "input_name": "per-pane-horizontal-scrolling",
+      "input_name": "async-lowering-stage2-signature-mismatch",
       "status": "new",
       "candidates": []
      },
      {
-      "input_name": "cell-content-tooltip-detail-bar",
+      "input_name": "await-signature-stage2-fix",
       "status": "new",
       "candidates": []
      }
@@ -355,86 +93,268 @@
   }
  },
  {
-  "memory_id": "01a1da76-adc1-7d71-9b52-e21a6497ab45",
-  "session_id": "pi:matcha:01a1da3d-2a26-740c-9ae6-5cbb46915297",
+  "memory_id": "01a2522d-e1e4-70dd-bb76-b4517d371476",
+  "session_id": "claude:matcha:7a610b1e-9de9-4f60-b85b-5f6c65f94de9",
   "session_version": null,
   "scope_type": "project",
   "group_id": "project:matcha",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-11-14T14:29:52.855402Z",
-  "snapshot_token": "rs1:3e9251dab1dd9eded96e279bb8ab27127924cf54270011e8da0b12e56422d161",
-  "review_id": "01a1da76-cd4a-7258-9e07-ea57ede5c4b7",
+  "updated_at": "2026-12-07T20:37:55.523426Z",
+  "snapshot_token": "rs1:8a75afd21ffc3537e8d1be06e882ad2431e371e7344a2a510fbbdf7162403764",
+  "review_id": "01a25239-e83f-7121-8c45-cc5bf3fae4a3",
   "project_id": "matcha",
-  "memory_type": "session_summary",
-  "summary": "本地发布",
-  "created_at": "2026-11-14T14:29:41.303543Z",
-  "entity_count": 0,
-  "edge_count": 0,
+  "memory_type": "dream_lesson",
+  "summary": "本机 shell 工具行为约束：heredoc 不可用、cd 跨命令保持且勿在待删目录内操作",
+  "created_at": "2026-12-07T20:37:36.422972Z",
+  "entity_count": 4,
+  "edge_count": 3,
   "novelty": {
    "status": "completed",
-   "admission": "evolution",
-   "rationale": "新记忆中的合并路径框功能与候选6描述的实现一致（属演进/确认），同时新增了候选未覆盖的事实：具体提交哈希 d127372/17b6649 已推送至 origin/master，以及 SKILL.md 本地 dist 快速流程文档这一新文档事实。"
+   "admission": "duplicate",
+   "rationale": "新记忆的两组长期事实（①heredoc 传多行内容失败及临时文件规避+检查污染；②cd 状态跨命令持续与 worktree 内删除导致失效目录）分别与 rank5、rank1 的原文逐条一致，包括'追加测试代码和编辑脚本各失败一次''检查目标文件未被部分污染''在仓库根重跑''切回稳定目录再完成清理'等细节，未增加新条件、边界、原因或纠正。rank6 的 heredoc 子结论也一致。全部事实已被 CONFIRMS 完整覆盖。"
   },
-  "distilled_content": "首个用户目标：本地发布。最近用户目标：commit & push。会话结果：完成 ✅ 两个 commit 已推送到 `origin/master`： - `d127372` **feat(merge)**: selectable read-only path bars with right-click copy in merge headers（代码 + feature 文档 + CHANGELOG） - `17b6649` **docs(skill)**: matcha-publish local dist quick flow（SKILL.md） 工作区已干净，本地与远程同步。",
+  "distilled_content": "本机 shell 工具三条已验证的坑：①不支持 heredoc 传多行内容（追加测试代码和编辑脚本各失败一次），可靠做法是先把内容写入临时文件，再用文件重定向或脚本文件方式执行，并先检查目标文件未被部分污染；②cd 状态在调用之间持续，前一次 cd 残留会影响后续命令，必要时在仓库根重跑；③当 shell 位于某 worktree 内时删除该 worktree，目录虽被删但 shell 处于已失效目录，后续命令失败，需先切回稳定目录再完成清理。",
   "proposed": {
-   "entities": [],
-   "edges": [],
+   "entities": [
+    {
+     "name": "local-shell",
+     "type": "Tool",
+     "summary": "本机 shell 工具，用于执行命令、编辑文件与清理 worktree。已验证三条使用坑：不支持 heredoc 传多行内容；cd 状态在调用之间持续；在 worktree 内删除该 worktree 会使 shell 滞留失效目录。"
+    },
+    {
+     "name": "shell-heredoc-workaround",
+     "type": "Convention",
+     "summary": "本机 shell 工具不支持 heredoc 传多行内容（追加测试代码和编辑脚本各失败一次）。可靠做法是先把内容写入临时文件，再用文件重定向或脚本文件方式执行，并先检查目标文件未被部分污染。"
+    },
+    {
+     "name": "shell-cd-state-persistence",
+     "type": "Convention",
+     "summary": "本机 shell 工具的 cd 状态在调用之间持续，前一次 cd 残留会影响后续命令；必要时在仓库根重跑以避免残留路径干扰。"
+    },
+    {
+     "name": "worktree-deletion-invalidates-cwd",
+     "type": "Convention",
+     "summary": "当 shell 当前目录位于某 worktree 内时删除该 worktree，目录虽被删但 shell 处于已失效目录，后续命令会失败；需先切回稳定目录再完成清理。"
+    }
+   ],
+   "edges": [
+    {
+     "source": "shell-heredoc-workaround",
+     "target": "local-shell",
+     "name": "APPLIES_TO",
+     "fact": "本机 shell 工具不支持 heredoc 传多行内容（追加测试代码和编辑脚本各失败一次），可靠做法是先把内容写入临时文件，再用文件重定向或脚本文件方式执行，并先检查目标文件未被部分污染。"
+    },
+    {
+     "source": "shell-cd-state-persistence",
+     "target": "local-shell",
+     "name": "APPLIES_TO",
+     "fact": "本机 shell 工具的 cd 状态在调用之间持续，前一次 cd 残留会影响后续命令，必要时应在仓库根重跑。"
+    },
+    {
+     "source": "worktree-deletion-invalidates-cwd",
+     "target": "local-shell",
+     "name": "APPLIES_TO",
+     "fact": "当 shell 位于某 worktree 内时删除该 worktree，目录虽被删除但 shell 处于已失效目录导致后续命令失败，需先切回稳定目录再完成清理。"
+    }
+   ],
    "entity_resolution": {
     "resolution_status": "ok",
-    "results": []
+    "results": [
+     {
+      "input_name": "local-shell",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "shell-heredoc-workaround",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "shell-cd-state-persistence",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "worktree-deletion-invalidates-cwd",
+      "status": "new",
+      "candidates": []
+     }
+    ]
    }
   },
   "flags": [
    {
-    "check": "empty_preview",
+    "check": "novelty_duplicate",
     "severity": "escalate",
-    "detail": "预览为空；curated 不可用，只能 original 或人工看正文"
+    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
    }
   ],
   "suggestion": {
    "action": "escalate",
    "auto": false,
    "reasons": [
-    "预览为空；curated 不可用，只能 original 或人工看正文"
+    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
    ],
    "removals": []
   }
  },
  {
-  "memory_id": "01a1d930-8c10-736a-9c27-b209f8fb8cf3",
-  "session_id": "pi:maindev:01a1d8a4-e077-742f-8209-2e7995be0fad",
+  "memory_id": "01a2522d-e1b4-79c4-b9fe-fab7f2ee94cf",
+  "session_id": "pi:maindev:01a1f47c-06ea-71bc-8296-f85cd96ac3d2",
   "session_version": null,
   "scope_type": "project",
   "group_id": "project:maindev",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-11-14T08:33:58.505117Z",
-  "snapshot_token": "rs1:9c61fce7710595406b3f8eb47499ed5aec08cfe1e2d33b85600c989e84fbff54",
-  "review_id": "01a1d930-c611-7226-99dc-0c2ae78ca29b",
+  "updated_at": "2026-12-07T20:37:23.795618Z",
+  "snapshot_token": "rs1:f3772da1bfc8faa4d481e3c1be203a98d68747158198f39123c5e5a56f4d1aff",
+  "review_id": "01a25239-0e82-7959-86b5-9ce1d9920826",
   "project_id": "maindev",
-  "memory_type": "session_summary",
-  "summary": "执行导表每日巡检：运行 bash .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh。退出码 ",
-  "created_at": "2026-11-14T08:33:34.718411Z",
-  "entity_count": 1,
-  "edge_count": 0,
+  "memory_type": "dream_lesson",
+  "summary": "PCG 构建 Actor 减少定责：差异不来自 bForce 或命名，大幅变化发生在 CI 50551",
+  "created_at": "2026-12-07T20:36:40.682964Z",
+  "entity_count": 4,
+  "edge_count": 3,
   "novelty": {
    "status": "completed",
-   "admission": "novel",
-   "rationale": "新记忆报告了此前候选均未覆盖的新事实：构建 47837（MainDev CL 149283→149298）的 FAILURE 归因结果，包括 32 实体 3 类问题、Token 系列关联 binghao.zhao CL148964、StickyBall 关联 XuRuoji CL148861、B 类关联 YuQiRong CL148325，以及新的飞书文档与本地产物路径；这些均为历史候选未出现的当日巡检产出。其执行流程与结果均与历史记录相容，不构成对任何旧结论的纠正、细化或矛盾，也未发现可直接确认的同一可复用事实（各候选的构建号、CL、实体统计均不同，属不同实例而非同一事实的版本）。"
+   "admission": "duplicate",
+   "rationale": "新记忆的每个长期事实均已被候选覆盖：bForce 只能解释 50659 保留、解释不了 50551 少 8%（rank 2 原文已给出相同结论）；314/317 果树变换重合且 Actor 路径零沿用、差异不来自命名及定责方法（rank 1 已覆盖）；#94/#95/#96 快照基线与大幅减少发生在 50551（rank 4 已覆盖，含 16 类全减 2,246 且确为重新选点）。无新增条件、边界、原因或纠正。"
   },
-  "distilled_content": "首个用户目标：执行导表每日巡检：运行 bash .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh。退出码 0 即完成（最新构建非失败、或该 build 当天已通知过，都属正常跳过，不要重发）。退出码非 0 时按脚本输出定位原因（参考 .team/sunlaibing/skills/excel-export/references/rpdt-daily-notify.md），修不好就在会话末尾报告失败原因，不要反复重试发送通知。。最近用户目标：执行导表每日巡检：运行 bash .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh。退出码 0 即完成（最新构建非失败、或该 build 当天已通知过，都属正常跳过，不要重发）。退出码非 0 时按脚本输出定位原因（参考 .team/sunlaibing/skills/excel-export/references/rpdt-daily-notify.md），修不好就在会话末尾报告失败原因，不要反复重试发送通知。。会话结果：巡检完成，退出码 0。 **结果**：最新构建 `47837`（MainDev CL 149283→149298）状态 FAILURE，已走完整管线并发送通知（今日首次，非重复）： - **Error 归因**：51 条 Error 去重后 32 个实体、3 类问题 - **A. VFXProxyMesh 目标组件缺失** — 19 实体，全归 YuQiRong（Token 系列多关联 binghao.zhao CL148964，StickyBall 关联 XuRuoji CL148861） - **B. 组件属性与配表不一致**（StaticMesh 期望为空但挂了 SM_PM_Rock_S_01）— 11 实体，全部归 YuQiRong（CL148325） - **C. 其他 Error** — Deer/Wolf 蓝图 InheritedGameplayTags 缺失，归 WuQilong / KanSa（FuTianle CL145264） - **飞书文档**：https://cyancook.feishu.cn/docx/TLKtdzv1AofKOexw8J2cRb8Tnfh（群通知一次 200 成功） - **本地产物**：`Tools/reports/20261114-140133-rpdt-daily/`（rpdt_report.md、rpdt_assets.md） Warning 侧另有 regen 类 28 行（E_STATIC_TAGS 2、W_BODY_INSTANCE 32 等）已写入报告，供后续处理。",
+  "distilled_content": "排查 Forest1 普通 Actor 减少问题时，先排除两个假说：①Editor 脚本路径是显式 Cleanup 后非强制生成，Builder 路径是 bForce 强制再生成并允许 CRC 复用——bForce 只能解释 50659 保留大部分 Actor，解释不了 50551 少 8%；②逐位置对照显示 #95 的 317 棵果树中 314 棵与更早快照 #93 变换完全重合且 Actor 路径零沿用，说明 Builder 重建 Actor 也能回到原位，差异不来自命名。快照基线：#94=CL 151296（27,846 普通 Actor），#95=CI 50551 产物 CL 151376（25,600，16 类全减 2,246 个且确为重新选点），#96=CI 50659 产物 CL 151465 基本复现 #95。大幅减少发生在 50551 而非 50659。定责方向：锁同一 CL、同一生成前状态，对照候选点的点数、坐标集合、顺序和首点 Seed，定位第一次分歧节点。",
+  "proposed": {
+   "entities": [
+    {
+     "name": "forest1-ordinary-actor-reduction",
+     "type": "Concept",
+     "summary": "Forest1 普通 Actor 减少问题的排查主题：已排除生成路径强制性与命名/路径沿用两类假说，下一步按候选点分歧定位首次差异。"
+    },
+    {
+     "name": "builder-force-regeneration-crc-reuse",
+     "type": "Concept",
+     "summary": "Builder 路径使用 bForce 强制再生成并允许 CRC 复用的机制假说；排查认为其只能解释大部分 Actor 保留，不能解释普通 Actor 明显减少。"
+    },
+    {
+     "name": "actor-naming-reuse-exclusion",
+     "type": "Concept",
+     "summary": "命名/路径沿用假说被排除：Builder 重建 Actor 也能回到原位，逐位置对照显示与更早快照变换高度重合且 Actor 路径零沿用，差异不来自命名。"
+    },
+    {
+     "name": "candidate-point-divergence-triage",
+     "type": "Concept",
+     "summary": "既定定责方向：锁定同一变更列表版本与同一生成前状态，对照候选点的点数、坐标集合、顺序和首点 Seed，定位第一次分歧节点。"
+    }
+   ],
+   "edges": [
+    {
+     "source": "forest1-ordinary-actor-reduction",
+     "target": "builder-force-regeneration-crc-reuse",
+     "name": "RULES_OUT",
+     "fact": "在 Forest1 普通 Actor 减少排查中，Builder 路径 bForce 强制再生成并允许 CRC 复用的假说被排除：它只能解释保留大部分 Actor，解释不了后续产物中普通 Actor 明显减少。"
+    },
+    {
+     "source": "forest1-ordinary-actor-reduction",
+     "target": "actor-naming-reuse-exclusion",
+     "name": "RULES_OUT",
+     "fact": "在 Forest1 普通 Actor 减少排查中，命名或 Actor 路径沿用导致减少的假说被排除：逐位置对照显示 Builder 重建 Actor 也能回到原位，差异不来自命名。"
+    },
+    {
+     "source": "forest1-ordinary-actor-reduction",
+     "target": "candidate-point-divergence-triage",
+     "name": "PLANS_TO_USE",
+     "fact": "Forest1 普通 Actor 减少排查的既定下一步是锁定同一变更列表版本与同一生成前状态，对照候选点的点数、坐标集合、顺序和首点 Seed 来定位第一次分歧节点；截至会话结束为定责方向，尚无实施确认。"
+    }
+   ],
+   "entity_resolution": {
+    "resolution_status": "ok",
+    "results": [
+     {
+      "input_name": "forest1-ordinary-actor-reduction",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "builder-force-regeneration-crc-reuse",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "actor-naming-reuse-exclusion",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "candidate-point-divergence-triage",
+      "status": "new",
+      "candidates": []
+     }
+    ]
+   }
+  },
+  "flags": [
+   {
+    "check": "novelty_duplicate",
+    "severity": "escalate",
+    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
+   }
+  ],
+  "suggestion": {
+   "action": "escalate",
+   "auto": false,
+   "reasons": [
+    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
+   ],
+   "removals": []
+  }
+ },
+ {
+  "memory_id": "01a2522d-848f-769e-9800-904092b905a1",
+  "session_id": "pi:maindev:01a206fe-617c-714f-83f4-c851e50e5ef3",
+  "session_version": null,
+  "scope_type": "project",
+  "group_id": "project:maindev",
+  "status": "review",
+  "memory_status": "pending_extraction",
+  "preview_attempts": 0,
+  "updated_at": "2026-12-07T20:36:25.189146Z",
+  "snapshot_token": "rs1:49c773089d186e51c486d519b6eb2b8cc80340ec2ebd9e8a097c50a4c4d382ec",
+  "review_id": "01a25238-7231-78c7-95b4-c67618af5355",
+  "project_id": "maindev",
+  "memory_type": "dream_experience",
+  "summary": "导表每日巡检 rpdt_daily.sh 执行与退出码语义",
+  "created_at": "2026-12-07T20:36:00.661640Z",
+  "entity_count": 2,
+  "edge_count": 1,
+  "novelty": {
+   "status": "completed",
+   "admission": "duplicate",
+   "rationale": "新记忆的全部长期事实（运行命令、退出码 0 的两类正常跳过与不得重发、非 0 时按输出和参考文档定位、修不好在会话末尾报告、禁止反复重试）已被候选3完整覆盖，且候选3还额外记录了按 build+当天去重的验证结论，新记忆未带来任何新条件、边界或纠正。"
+  },
+  "distilled_content": "导表每日巡检通过运行 bash .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh 完成。退出码 0 即视为完成：最新构建非失败、或该 build 当天已通知过，都属正常跳过，不得重发通知。退出码非 0 时按脚本输出并参考 .team/sunlaibing/skills/excel-export/references/rpdt-daily-notify.md 定位原因；修不好就在会话末尾报告失败原因，运维红线：不要反复重试发送通知。",
   "proposed": {
    "entities": [
     {
      "name": "rpdt-daily",
      "type": "Tool",
-     "summary": "导表（excel-export）每日巡检脚本，位于项目相对路径 .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh，诊断参考同目录 references/rpdt-daily-notify.md。机制：检查最新 MainDev 构建状态；退出码 0 即视为完成，最新构建非失败或该 build 当天已通知过均属正常跳过、不重发通知；退出码非 0 时按脚本输出定位原因，修不好在会话末尾报告失败原因而不反复重试发送。构建 FAILURE 时走完整管线：Error 去重归因（按实体与责任人归类），生成飞书文档并群通知（同一 build 当天仅通知一次），同时输出本地产物报告到 Tools/reports/<时间戳>-rpdt-daily/（rpdt_report.md、rpdt_assets.md），Warning 类问题（如 regen 相关 E_STATIC_TAGS、W_BODY_INSTANCE）写入报告供后续处理。"
+     "summary": "导表每日巡检脚本，位于 .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh，通过退出码判定巡检结果；失败时配合同目录 references/rpdt-daily-notify.md 定位原因。"
+    },
+    {
+     "name": "rpdt-daily-notify-rule",
+     "type": "Convention",
+     "summary": "导表每日巡检的退出码与通知约定：退出码 0 视为完成（最新构建非失败、或该 build 当天已通知过均属正常跳过，不得重发通知）；退出码非 0 按脚本输出并参考 references/rpdt-daily-notify.md 定位，修不好在会话末尾报告失败；运维红线为不得反复重试发送通知。"
     }
    ],
-   "edges": [],
+   "edges": [
+    {
+     "source": "rpdt-daily-notify-rule",
+     "target": "rpdt-daily",
+     "name": "APPLIES_TO",
+     "fact": "导表每日巡检约定：运行 .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh，退出码 0 即完成（最新构建非失败或当天已通知过属正常跳过、不得重发），非 0 时按脚本输出并参考 references/rpdt-daily-notify.md 定位，修不好在会话末尾报告失败，且不得反复重试发送通知。"
+    }
+   ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
@@ -451,482 +371,128 @@
         "summary": "rpdt-daily 通过 scripts/rpdt_daily.sh 每日巡检 PL_RunProcessorsOnDT 最新构建：构建失败时归因错误、按负责人派单并发飞书群通知；最新构建非失败或该 build 当天已通知过时正常跳过（退出码 0，状态文件记录已通知 build id，不重复发送）。\nrpdt-daily 每日巡检导表校验构建流水线 PL_RunProcessorsOnDT 的最"
        }
       ]
+     },
+     {
+      "input_name": "rpdt-daily-notify-rule",
+      "status": "new",
+      "candidates": []
      }
     ]
    }
   },
   "flags": [
    {
-    "check": "thin_preview",
-    "severity": "suggest_original",
-    "detail": "预览 1 实体 0 边；curated 渲染会很薄，建议 original"
+    "check": "novelty_duplicate",
+    "severity": "escalate",
+    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
    }
   ],
   "suggestion": {
-   "action": "approve",
-   "auto": true,
-   "content_mode": "original",
-   "removals": [],
+   "action": "escalate",
+   "auto": false,
    "reasons": [
-    "预览过薄，按原蒸馏文批准"
-   ]
+    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
+   ],
+   "removals": []
   }
  },
  {
-  "memory_id": "01a1d842-cda9-76fa-8c12-f91e4fb00032",
-  "session_id": "pi:obsidianvault:01a1d83d-715a-714e-87b9-355c32d15cfd",
+  "memory_id": "01a2522d-4923-7a92-a821-fdc15f2ba31f",
+  "session_id": "claude:minimind:eeb065f3-fb65-4c3b-b736-ecf85a49e96a",
   "session_version": null,
   "scope_type": "project",
-  "group_id": "project:obsidianvault",
+  "group_id": "project:minimind",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-11-14T04:14:11.559401Z",
-  "snapshot_token": "rs1:c588b298a936b90d8259c5dbd93768f0d435963e46e1cabf8caa47385b00cc70",
-  "review_id": "01a1d842-faf9-7d12-9948-bbe350823512",
-  "project_id": "obsidianvault",
-  "memory_type": "session_summary",
-  "summary": "我先看看有没有可用的网络搜索工具,再给你查最新的 Switch 1 新作。 codemode const tools = await searchTools(\"",
-  "created_at": "2026-11-14T04:13:50.694531Z",
-  "entity_count": 2,
-  "edge_count": 1,
-  "novelty": {
-   "status": "completed",
-   "admission": "novel",
-   "rationale": "新记忆包含两个未被任何历史候选覆盖的长期事实：(1) codemode 注入的保留参数名（tools/text/image/console/store/load/models/searchTools）不能用 const 重新声明，否则报 SyntaxError；(2) 当前环境没有通用网络搜索/抓取工具，只有 mcp__rea__*、mcp__blender__*、memory_search 等专用 MCP，联网需走 bash+curl 或额外配置搜索 MCP。候选均围绕 memory-hub 检索机制、ESP32 配置、Hopper 安装等主题，无同一事实的版本关系。"
-  },
-  "distilled_content": "首个用户目标：我先看看有没有可用的网络搜索工具,再给你查最新的 Switch 1 新作。 codemode const tools = await searchTools(\"web search\", { limit: 10 }); console.log(JSON.stringify(tools, null, 2)); const tools2 = await searchTools(\"fetch url\", { limit: 10 }); console.log(JSON.stringify(tools2, null, 2)); Script error: SyntaxError: invalid redefinition of parameter name at codemode.js:1:41 No tool calls were made. Took 0.2s 语法问题,tools 是保留名。换个变量名。 codemode const found = await searchTools(\"web search internet\", { limit: 10 }); console.log(JSON.stringify(found, null, 2)); const found2 = await searchTools(\"fetch url webpage\", { limit: 10 }); console.log(JSON.stringify(found2, null, 2)); Warning: truncated output (original token count: 3291。最近用户目标：我先看看有没有可用的网络搜索工具,再给你查最新的 Switch 1 新作。 codemode const tools = await searchTools(\"web search\", { limit: 10 }); console.log(JSON.stringify(tools, null, 2)); const tools2 = await searchTools(\"fetch url\", { limit: 10 }); console.log(JSON.stringify(tools2, null, 2)); Script error: SyntaxError: invalid redefinition of parameter name at codemode.js:1:41 No tool calls were made. Took 0.2s 语法问题,tools 是保留名。换个变量名。 codemode const found = await searchTools(\"web search internet\", { limit: 10 }); console.log(JSON.stringify(found, null, 2)); const found2 = await searchTools(\"fetch url webpage\", { limit: 10 }); console.log(JSON.stringify(found2, null, 2)); Warning: truncated output (original token count: 3291。会话结果：## 结论 1. **报错修复**：`tools` 是 codemode 注入的保留参数名，不能 `const tools = ...` 重新声明。换成任意其他名字（如 `found`、`res`）即可，你第二次的写法就是对的。同理要避免 `text`/`image`/`console`/`store`/`load`/`models`/`searchTools` 等这些注入名。 2. **网络搜索工具**：当前环境**没有通用的 web search / fetch 工具**。能搜到的都是专用 MCP： - `mcp__rea__*`（逆向分析，虽有 browser capture 能力但面向调试场景） - `mcp__blender__*` - `memory_search`（本地记忆，不是互联网） 如果你确实要查「最新的 Switch 1 新作」，可行的替代路径： - 直接用 `bash` + `curl` 抓网页（比如任天堂官网、维基或搜索引擎结果页），我再帮你解析内容； - 或者你有其他带搜索能力的 MCP 服务（如 Brave/Tavily）的话，需要先配置进 MCP 才会出现在工具列表里。 要我直接用 curl 帮你查吗？",
-  "proposed": {
-   "entities": [
-    {
-     "name": "codemode",
-     "type": "Tool",
-     "summary": "代码模式脚本执行环境，会向脚本注入一组保留参数名（tools、text、image、console、store、load、models、searchTools 等），脚本内不可用 const 重新声明这些名字。"
-    },
-    {
-     "name": "codemode-reserved-names",
-     "type": "Convention",
-     "summary": "codemode 脚本的变量命名约定：注入的保留参数名（tools、text、image、console、store、load、models、searchTools）不能被 const 重新声明，否则报 SyntaxError: invalid redefinition of parameter name，需换用其他变量名（如 found、res）。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "codemode-reserved-names",
-     "target": "codemode",
-     "name": "APPLIES_TO",
-     "fact": "codemode 脚本中 tools、text、image、console、store、load、models、searchTools 为环境注入的保留参数名，用 const tools = ... 重新声明会报 SyntaxError: invalid redefinition of parameter name 且不会执行任何工具调用，需改用其他变量名（如 found、res）。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "codemode",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "codemode-reserved-names",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [],
-  "suggestion": {
-   "action": "approve",
-   "auto": true,
-   "content_mode": "curated",
-   "removals": [],
-   "reasons": [
-    "确定性检查全过"
-   ]
-  }
- },
- {
-  "memory_id": "01a1d7e3-58aa-7078-8f9d-8d507222d7dc",
-  "session_id": "pi:admin_sun_depot_7184:01a1d770-2ede-77c4-bbdf-0effbb3e662b",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:admin_sun_depot_7184",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-11-14T02:30:02.028711Z",
-  "snapshot_token": "rs1:48152bf40fa059800005c3ae8913c18b61fd847f009ee5f7f3f7871f04823b18",
-  "review_id": "01a1d7e3-711b-7ddf-aa09-65316114a927",
-  "project_id": "admin_sun_depot_7184",
-  "memory_type": "session_summary",
-  "summary": "创建一个新的 BuildType，调用 Teamcity\\.teamcity\\patches\\buildTypes\\WpBuildPCG.kts 使用 Cust",
-  "created_at": "2026-11-14T02:29:29.480665Z",
-  "entity_count": 3,
-  "edge_count": 2,
-  "novelty": {
-   "status": "completed",
-   "admission": "evolution",
-   "rationale": "新记忆包含两处对历史候选（同 CL 2144 较早实现记录）的明确纠正：整体 executionTimeoutMin=2400 被删除、超时后果由'记 TIMEOUT 不取消继续'改为 REST 取消子构建，构成 SUPERSEDES；另新增 final settle gate 与 NOT_FINISHED/results.Count≠total 的批红条件，为历史候选未覆盖的新事实。"
-  },
-  "distilled_content": "首个用户目标：创建一个新的 BuildType，调用 Teamcity\\.teamcity\\patches\\buildTypes\\WpBuildPCG.kts 使用 Custom，一个actor id 一个个的执行调用 WpBuildPCG，将其他几个 草原 苍木源 等 actorids 都提取出来，然后在逻辑里for 循环遍历调用执行，顺序的来，给出方案我来review。最近用户目标：这个超时不应该针对所有的整体时间吧，应该针对单个 任务 加个超时的上限，否则构建过程中，被其他任务插队，很容易导致整体超时的，另外所有的子任务完成，本任务才算成功。会话结果：全部落地完成。两处语义修正 + 验证结果： ## 本轮修改（CL 2144，未提交） **① 超时只挂单个任务，去掉整体上限** - 删除 `failureConditions executionTimeoutMin=2400` → 本任务**无整体时长上限**，被插队不会引发整体误超时（生成 XML 已确认无 `executionTimeoutMin`） - 单个任务超时改为只计 **running 时长**（默认 120min）：子构建在队列里排队、被其他任务插队均不计时，进入 running 才起表 - 超时后果：REST `buildCancelRequest` **取消该子构建**（XML 已确认落盘），记 `TIMEOUT_CANCELED`，按 continue_on_failure 语义继续下一个 **② 批成功 ⟺ 所有子任务完成** - 轮询循环只在 `state=finished` 或超时取消后才推进；取消后再等 10 分钟 settle 确保到达终态 - 新增 **final settle gate**：出汇总前对全部已触发 buildId 复核，必须全部 finished（15 分钟 grace，仍未完成记 `NOT_FINISHED` 批红） - 汇总判定加严：`failed>0` **或** `results.Count ≠ total`（提前 break 导致有未触发）均批红 **验证**：mvn generate BUILD SUCCESS → validate_step_scripts.py PARSE_OK → CHANGELOG 条目同步修正（无双 CR/孤 LF）。 **灰度时注意点**（已记 CHANGELOG）：`env.TEAMCITY_TOKEN` 的「读 buildType 参数」和「取消构建」两个权限此前只有触发先例，首跑若 403 给 token 补 view/cancel 权限即可。 CL 2144 等你 review 提交 → UI Load settings from VCS → 灰度 2 个 id 验证。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "WpBuildPCG",
-     "type": "Project",
-     "summary": "TeamCity Custom BuildType 编排脚本（仓库相对路径 .teamcity/patches/buildTypes/WpBuildPCG.kts）：提取草原、苍木源等多个 PCG 世界 actor id，for 循环逐个顺序触发子构建，轮询至 state=finished 或超时取消后才推进下一个；取消后再等 10 分钟 settle。本轮两处语义修正已实现、验证通过，尚未提交，等用户 review 后走 UI Load settings from VCS 灰度验证。"
-    },
-    {
-     "name": "wp-pcg-per-task-timeout",
-     "type": "Decision",
-     "summary": "用户明确要求的超时语义：超时不针对整体时长，只针对单个任务，且只计 running 时长（默认 120min），排队和被插队不计时；超时后通过 REST buildCancelRequest 取消该子构建、记 TIMEOUT_CANCELED，按 continue_on_failure 语义继续下一个；已删除整体 executionTimeoutMin。已按此实现，灰度注意点：env.TEAMCITY_TOKEN 的读 buildType 参数与取消构建权限此前只有触发先例，首跑若 403 需补 view/cancel 权限。"
-    },
-    {
-     "name": "wp-pcg-batch-success-gate",
-     "type": "Decision",
-     "summary": "用户明确要求的批成功语义：所有子任务完成本任务才算成功。实现为出汇总前对全部已触发 buildId 复核，必须全部 finished（15 分钟 grace，未完成记 NOT_FINISHED 批红）；failed>0 或 results.Count ≠ total（提前 break 导致有未触发）均判批红。已按此实现，待用户 review 提交。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "wp-pcg-per-task-timeout",
-     "target": "WpBuildPCG",
-     "name": "APPLIES_TO",
-     "fact": "WpBuildPCG 按用户要求去掉整体 executionTimeoutMin，超时只挂单个任务且只计 running 时长（默认 120min），超时后以 REST buildCancelRequest 取消该子构建并继续下一个；该修正已实现待 review，尚未提交灰度。"
-    },
-    {
-     "source": "wp-pcg-batch-success-gate",
-     "target": "WpBuildPCG",
-     "name": "APPLIES_TO",
-     "fact": "WpBuildPCG 按用户要求只在所有子任务完成时才判批成功：汇总前 final settle gate 复核全部已触发 buildId 必须 finished，failed>0 或 results.Count ≠ total 均批红；该修正已实现待 review，尚未提交灰度。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "WpBuildPCG",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "0b6e8962-9851-4235-b35c-b4ff09f10c51",
-        "canonical_name": "WpBuildPCG",
-        "match_basis": "exact",
-        "created_at": "2026-11-09T09:57:52.062774000+00:00",
-        "group_id": "project:admin_sun_depot_7184",
-        "summary": "WpBuildPCG 按用户决定合并为单一 buildType，由 env.pcg_biome_group 参数选择 biome 分组（Forest/CangMuYuan/Custom），Custom 档原样保留手动传入的 env.pcg_actor_ids；方案已实现并验证，截至会话结束尚未提交。\nWpBuildPCG 中各分组 actor id 映射 env.pcg_actor_ids_for"
-       }
-      ]
-     },
-     {
-      "input_name": "wp-pcg-per-task-timeout",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "wp-pcg-batch-success-gate",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [],
-  "suggestion": {
-   "action": "approve",
-   "auto": true,
-   "content_mode": "curated",
-   "removals": [],
-   "reasons": [
-    "确定性检查全过"
-   ]
-  }
- },
- {
-  "memory_id": "01a1d78a-976b-73cc-9e76-94a94d2e58b8",
-  "session_id": "pi:admin_sun_depot_7184:01a1d770-2ede-77c4-bbdf-0effbb3e662b",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:admin_sun_depot_7184",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-11-14T00:53:07.514500Z",
-  "snapshot_token": "rs1:28ef3ad5f4d8129fa8863bef6723f3c88713ee75b7f1ba7e3bfbb0486874af1f",
-  "review_id": "01a1d78a-ae52-7206-8ef2-43f2d0d1dcc5",
-  "project_id": "admin_sun_depot_7184",
-  "memory_type": "session_summary",
-  "summary": "创建一个新的 BuildType，调用 Teamcity\\.teamcity\\patches\\buildTypes\\WpBuildPCG.kts 使用 Cust",
-  "created_at": "2026-11-14T00:52:32.447124Z",
+  "updated_at": "2026-12-07T20:35:30.643949Z",
+  "snapshot_token": "rs1:e89847061bbcacefe98c0e3a9bceb23bfa093bc47c509b00325e333c8472477c",
+  "review_id": "01a25237-8b62-797a-a414-d2063344ac72",
+  "project_id": "minimind",
+  "memory_type": "dream_experience",
+  "summary": "MiniMind 开发环境：RTX 5070（12GB）算力够用，显存是瓶颈",
+  "created_at": "2026-12-07T20:35:01.510714Z",
   "entity_count": 3,
   "edge_count": 3,
   "novelty": {
    "status": "completed",
-   "admission": "evolution",
-   "rationale": "新记忆对候选 10（同一任务的方案稿）存在 SUPERSEDES（参数默认值被最终决策替换），且包含历史候选未覆盖的新事实：CL 2144 交付、单构建 120min 超时、批级 2400min 兜底、排除 WinBuilder3、TEAMCITY_TOKEN 读取端点 403 风险待灰度验证等。"
-  },
-  "distilled_content": "首个用户目标：创建一个新的 BuildType，调用 Teamcity\\.teamcity\\patches\\buildTypes\\WpBuildPCG.kts 使用 Custom，一个actor id 一个个的执行调用 WpBuildPCG，将其他几个 草原 苍木源 等 actorids 都提取出来，然后在逻辑里for 循环遍历调用执行，顺序的来，给出方案我来review。最近用户目标：1 跑全量，单个错误不阻断 2 前者 3 手动 4 120分钟超时。会话结果：完成。CL 2144 就绪待你 review 提交。 ## 交付摘要 **CL 2144**（2 个文件，未提交）： - `Teamcity/.teamcity/patches/buildTypes/WpBuildPCGBatch.kts`（新增，CRLF） - `Teamcity/CHANGELOG.md`（prepend 2026-11-14 条目） **WP_BuildPCG_Batch 要点**（按你的 4 项决定落地）： - 纯手动无 trigger；单 PowerShell 步 `Run_PCG_Batch`：REST 从 `PL_WpBuildPCG` 拉 forest/cangmuyuan/grassland 三组清单（一处维护零漂移）→ 去重 → **for 循环逐 id 触发**（`group=Custom` + 单 id + 透传 `p4_stream`）→ 60s 轮询等 finished → 下一个，严格串行 - **跑全量不阻断**：`env.pcg_batch_continue_on_failure` 默认 true，批尾汇总，有非 SUCCESS 则批红 - **单构建等待 120min**，超时记 TIMEOUT 继续（不取消子构建）；批级 executionTimeoutMin=2400 兜底 - requirements：Windows + **排除 WinBuilder3**（防调度器占机死锁） - 全部 5 个参数 PROMPT；`env.pcg_batch_actor_ids` 非空可替代分组清单（灰度口） - 凭据复用项目级 `env.TEAMCITY_TOKEN`（P4CopyUpBranch 同款先例） **验证已过**：mvn generate BUILD SUCCESS（XML 参数/超时/RQ 落盘核对）→ validate_step_scripts.py PARSE_OK。 **上线步骤**：提交 CL → UI「ProjectLungfish → Versioned Settings」Load settings from VCS → 灰度：`env.pcg_batch_actor_ids` 塞 2 个 id 跑一轮确认触发/轮询/汇总 → 全量。 **一个待观察点**（已写进 CHANGELOG）：`env.TEAMCITY_TOKEN` 此前只有触发构建的实证，**读取** buildType 参数端点（`GET .../parameters/<name>`）若权限不足会 403——灰度首跑即见分晓，真缺权限给 token 补 view 即可，步骤里有明确报错。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "wp-build-pcg-batch",
-     "type": "Project",
-     "summary": "Teamcity/.teamcity/patches/buildTypes/WpBuildPCGBatch.kts 新增的 TeamCity 批量构建类型 WP_BuildPCG_Batch（构建配置 id 同名）。纯手动触发无 trigger；单 PowerShell 步 Run_PCG_Batch：通过 REST 从 PL_WpBuildPCG 拉取 forest/cangmuyuan/grassland 三组 actor id 清单（单处维护）→ 去重 → for 循环逐 id 触发 WpBuildPCG（group=Custom + 单 id + 透传 p4_stream）→ 60s 轮询等 finished → 下一个，严格串行。跑全量不阻断：env.pcg_batch_continue_on_failure 默认 true，批尾汇总、有非 SUCCESS 则批红；单构建等待 120min，超时记 TIMEOUT 继续（不取消子构建），批级 executionTimeoutMin=2400 兜底。requirements 限定 Windows 且排除 WinBuilder3（防调度器占机死锁）。5 个参数均为 PROMPT，env.pcg_batch_actor_ids 非空可替代分组清单作灰度入口。凭据复用项目级 env.TEAMCITY_TOKEN（P4CopyUpBranch 同款先例）。已通过 mvn generate 与 validate_step_scripts.py 校验，截至会话结束 CL 就绪待用户 review 提交、尚未提交；上线需 Versioned Settings Load settings from VCS 后先灰度 2 个 id 再全量。"
-    },
-    {
-     "name": "wp-build-pcg",
-     "type": "Project",
-     "summary": "既有 TeamCity 构建类型（id PL_WpBuildPCG，Teamcity/.teamcity/patches/buildTypes/WpBuildPCG.kts），按单个 actor id 以 group=Custom 方式执行 PCG 构建；其参数中维护 forest、cangmuyuan、grassland 三组 actor id 清单，被 WP_BuildPCG_Batch 通过 REST 读取作为批量来源。"
-    },
-    {
-     "name": "pcg-batch-run-policy",
-     "type": "Decision",
-     "summary": "用户对 WP_BuildPCG_Batch 明确拍板的四项运行策略：1) 跑全量 actor id；2) 单个构建错误不阻断整批（continue_on_failure，批尾汇总、有非 SUCCESS 则批红）；3) 纯手动触发，不加 trigger；4) 单构建等待上限 120 分钟，超时记 TIMEOUT 继续。已在 CL 中落地实现并通过生成校验，截至会话结束待用户 review 提交。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "wp-build-pcg-batch",
-     "target": "wp-build-pcg",
-     "name": "TRIGGERS",
-     "fact": "WP_BuildPCG_Batch 通过 REST 从 PL_WpBuildPCG 拉取 forest/cangmuyuan/grassland 三组 actor id 清单并去重，for 循环逐个 id 以 group=Custom + 透传 p4_stream 触发 WpBuildPCG 构建，60s 轮询等 finished 后再触发下一个，严格串行执行。"
-    },
-    {
-     "source": "pcg-batch-run-policy",
-     "target": "wp-build-pcg-batch",
-     "name": "APPLIES_TO",
-     "fact": "用户决定的四项策略已落实到 WP_BuildPCG_Batch：跑全量、单构建失败不阻断（env.pcg_batch_continue_on_failure 默认 true，批尾汇总后非 SUCCESS 则批红）、纯手动无 trigger、单构建等待 120 分钟超时（记 TIMEOUT 继续，批级 executionTimeoutMin=2400 兜底）。"
-    },
-    {
-     "source": "wp-build-pcg-batch",
-     "target": "wp-build-pcg",
-     "name": "READS_CONFIG_FROM",
-     "fact": "WP_BuildPCG_Batch 复用项目级 env.TEAMCITY_TOKEN 调用 REST 读取 PL_WpBuildPCG 的 buildType 参数端点获取分组清单；该 token 此前只有触发构建的实证，读取 parameters 端点的权限尚未验证（权限不足会 403），待灰度首跑确认，步骤中已带明确报错。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "wp-build-pcg-batch",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "wp-build-pcg",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "pcg-batch-run-policy",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [],
-  "suggestion": {
-   "action": "approve",
-   "auto": true,
-   "content_mode": "curated",
-   "removals": [],
-   "reasons": [
-    "确定性检查全过"
-   ]
-  }
- },
- {
-  "memory_id": "01a1d778-9cac-74ad-82fa-c9afe856516e",
-  "session_id": "pi:admin_sun_depot_7184:01a1d770-2ede-77c4-bbdf-0effbb3e662b",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:admin_sun_depot_7184",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-11-14T00:34:33.981122Z",
-  "snapshot_token": "rs1:b349e413f5a7d286ba6074f348be921e6fb70e190a73fd6f0ec6dabf192ce502",
-  "review_id": "01a1d779-1a92-7ed1-b114-21d082341d94",
-  "project_id": "admin_sun_depot_7184",
-  "memory_type": "session_summary",
-  "summary": "创建一个新的 BuildType，调用 Teamcity\\.teamcity\\patches\\buildTypes\\WpBuildPCG.kts 使用 Cust",
-  "created_at": "2026-11-14T00:33:20.511298Z",
-  "entity_count": 3,
-  "edge_count": 2,
-  "novelty": {
-   "status": "completed",
-   "admission": "evolution",
-   "rationale": "新记忆在确认三条历史事实（Custom 档原样使用 env.pcg_actor_ids、Grassland 组 8 个 id、REST 触发复用 env.TEAMCITY_TOKEN）之外，新增了未被任何候选覆盖的长期事实：新建独立 BuildType WpBuildPCGBatch、不改 WpBuildPCG.kts、用 Invoke-RestMethod 逐 id 顺序触发 PL_WpBuildPCG 的完整方案及 pcg_batch_groups/pcg_batch_actor_ids 参数设计，故为 evolution。"
-  },
-  "distilled_content": "首个用户目标：创建一个新的 BuildType，调用 Teamcity\\.teamcity\\patches\\buildTypes\\WpBuildPCG.kts 使用 Custom，一个actor id 一个个的执行调用 WpBuildPCG，将其他几个 草原 苍木源 等 actorids 都提取出来，然后在逻辑里for 循环遍历调用执行，顺序的来，给出方案我来review。最近用户目标：创建一个新的 BuildType，调用 Teamcity\\.teamcity\\patches\\buildTypes\\WpBuildPCG.kts 使用 Custom，一个actor id 一个个的执行调用 WpBuildPCG，将其他几个 草原 苍木源 等 actorids 都提取出来，然后在逻辑里for 循环遍历调用执行，顺序的来，给出方案我来review。会话结果：方案已整理好。核心判断：**不需要改 WpBuildPCG.kts 本身**——它的 `Custom` 分支天然就是\"传入啥 id 跑啥 id\"，新 BuildType 只需逐个 id 触发它即可。 --- # 方案：WP_BuildPCG_Batch（按 actor id 逐个顺序调度 WpBuildPCG） ## 1. 现状盘点（已核实） - `WpBuildPCG.kts` 的 `Resolve_PCG_Actor_IDs` 步骤：`group=Custom` 时直接使用 `env.pcg_actor_ids` 原值 → **新任务每次触发传 `group=Custom` + 单个 id 即满足\"使用 Custom\"**。 - 三组 actor id 当前值（单一事实源在 WpBuildPCG 参数里）： - **Forest 9 个**（DeadForest、DenseForestNormal、HoneycomTree、OpenSpaceNormal、OpenSpaceSlope、River、SparseForestNormal、YellowWoods、Main_road） - **CangMuYuan 2 个**（Forest1、Forest_Riverbank） - **Grassland 8 个**（AGrass~HGrass） - 全量一批 = **19 次构建** - 可复用的实证先例： - `P4CopyUpBranch.kts` 的 `Trigger_BuildProjectWindows` 步：PowerShell + `Invoke-RestMethod` + `Bearer $env:TEAMCITY_TOKEN` POST `/app/rest/buildQueue` —— 触发写法直接照抄。 - `env.TEAMCITY_TOKEN` 是**项目级加密参数**（`patches/projects/_Self.kts`），新 BuildType 自动继承，不新增凭据。 - 服务器外部 ID 带前缀：REST 目标是 `PL_WpBuildPCG`。 ## 2. 新 BuildType 定义（推荐方案） **`patches/buildTypes/WpBuildPCGBatch.kts`**，id=`WpBuildPCGBatch`，name=`WP_BuildPCG_Batch`，**不挂 WpBuild 模板、不挂 VCS root**（纯 REST 调度，零 checkout、秒分配）。 ### 参数 | 参数 | 类型 | 默认 | 说明 | |---|---|---|---| | `env.pcg_batch_groups` | select (PROMPT) | `All` | `All / Forest / CangMuYuan / Grassland` —— 跑哪些分组 | | `env.pcg_batch_actor_ids` | text (PROMPT, allowEmpty) | 空 | 非空时**完全替代**分组解析，直接按此分号列表跑（临时自定义口） | | `env.pcg_batch_continue_on_failure` | checkbox | `false` | false=任一",
-  "proposed": {
-   "entities": [
-    {
-     "name": "wp-build-pcg",
-     "type": "Project",
-     "summary": "TeamCity BuildType，配置于 .teamcity/patches/buildTypes/WpBuildPCG.kts，服务器 REST 外部 ID 为 PL_WpBuildPCG（带 PL_ 前缀）。已核实现状：其 Resolve_PCG_Actor_IDs 步骤在 group=Custom 时直接使用 env.pcg_actor_ids 原值，即“传入啥 id 跑啥 id”，因此无需修改本文件即可被逐个 actor id 触发。当前参数中的 actor id 分三组（单一事实源在本 BuildType 参数内）：Forest 9 个（DeadForest、DenseForestNormal、HoneycomTree、OpenSpaceNormal、OpenSpaceSlope、River、SparseForestNormal、YellowWoods、Main_road）、CangMuYuan 2 个（Forest1、Forest_Riverbank）、Grassland 8 个（AGrass~HGrass），全量一批共 19 次构建。"
-    },
-    {
-     "name": "wp-build-pcg-batch",
-     "type": "Concept",
-     "summary": "助手整理的新 BuildType 方案（建议稿，截至会话结束仅完成整理、待用户 review，尚无用户批准或实施证据）：拟新增 .teamcity/patches/buildTypes/WpBuildPCGBatch.kts，id=WpBuildPCGBatch、name=WP_BuildPCG_Batch，不挂 WpBuild 模板、不挂 VCS root，纯 REST 调度。拟设参数 env.pcg_batch_groups（select，默认 All，可选 All/Forest/CangMuYuan/Grassland）、env.pcg_batch_actor_ids（text，可空，非空时完全替代分组解析）、env.pcg_batch_continue_on_failure（checkbox，默认 false；正文在此处截断）。核心思路：不改 WpBuildPCG 本身，利用其 Custom 分支按单个 actor id 顺序触发。"
-    },
-    {
-     "name": "p4-copy-up-branch",
-     "type": "Project",
-     "summary": "TeamCity BuildType，配置于 .teamcity/patches/buildTypes/P4CopyUpBranch.kts。其 Trigger_BuildProjectWindows 步骤提供已实证的构建触发先例：PowerShell + Invoke-RestMethod，使用 Bearer $env:TEAMCITY_TOKEN 向 /app/rest/buildQueue 发 POST。env.TEAMCITY_TOKEN 为项目级加密参数（定义于 .teamcity/patches/projects/_Self.kts），同项目新 BuildType 自动继承，无需新增凭据（不含任何 token 值）。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "wp-build-pcg-batch",
-     "target": "wp-build-pcg",
-     "name": "PLANS_TO_USE",
-     "fact": "助手建议由 WP_BuildPCG_Batch（WpBuildPCGBatch.kts）按 actor id 逐个、顺序地以 group=Custom 触发 WpBuildPCG（REST 目标外部 ID 为 PL_WpBuildPCG），依赖其 Custom 分支直接使用 env.pcg_actor_ids 原值的现状机制；该方案截至会话结束仅整理完成待用户 review，尚无批准或实施证据。"
-    },
-    {
-     "source": "wp-build-pcg-batch",
-     "target": "p4-copy-up-branch",
-     "name": "PLANS_TO_USE",
-     "fact": "助手建议 WP_BuildPCG_Batch 复用 P4CopyUpBranch.kts 中 Trigger_BuildProjectWindows 的触发写法：PowerShell + Invoke-RestMethod，Bearer $env:TEAMCITY_TOKEN POST /app/rest/buildQueue，其中 env.TEAMCITY_TOKEN 为项目级加密参数可自动继承（不涉值）；该复用为助手建议稿，截至会话结束尚无批准或实施证据。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "wp-build-pcg",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "wp-build-pcg-batch",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "p4-copy-up-branch",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [],
-  "suggestion": {
-   "action": "approve",
-   "auto": true,
-   "content_mode": "curated",
-   "removals": [],
-   "reasons": [
-    "确定性检查全过"
-   ]
-  }
- },
- {
-  "memory_id": "01a1d76f-cd88-7448-b3c2-287e220f1ae8",
-  "session_id": "claude:mh-sidecar:2e79b6e4-4568-47e4-a6d4-80e57928bf2e",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:mh-sidecar",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-11-14T00:24:45.205835Z",
-  "snapshot_token": "rs1:2bff2fa81f6ffc30cbdf70ab44f35f49ad0278dadabcac2b24c2fcd720c07c03",
-  "review_id": "01a1d770-4e98-7515-a8b5-73ba89c1d224",
-  "project_id": "mh-sidecar",
-  "memory_type": "session_summary",
-  "summary": "文档在 D:/Github/memory-hub/data/retrieval-eval/content-handoff/HANDOFF.md，证据和复现脚本在",
-  "created_at": "2026-11-14T00:23:44.005633Z",
-  "entity_count": 3,
-  "edge_count": 6,
-  "novelty": {
-   "status": "completed",
    "admission": "duplicate",
-   "rationale": "有长期价值的事实——handoff 文档与 evidence 目录位置、三个突破口（approved 摘要为空占 71%、别名漏召回、长记忆压缩）、模板前缀净效果 −4 的负面结果——均被候选 rank 1 等原文完整覆盖。新记忆唯一不同的部分是 W1/W2 的例行状态播报（checking its own report、still running query variants），属于临时执行噪声，不构成新的长期事实，也不包含任何新增条件、边界、纠正或决策。"
+   "rationale": "新记忆的每个有长期价值的事实——34.9 TFLOPS 约为 62 TFLOPS 峰值的 56% 属正常、5070 与 3090 同档可直接参考 README 耗时、预训练 2.5~3 小时/SFT 3.5 小时每轮、12GB 显存是扩展上限需降 batch 或梯度累积、MFU 仅 20%~40%、训练占用显卡时基准测试会偏低至约 29 TFLOPS 需空闲复测——均已在候选 rank 1 的会话结果中原样陈述，无任何新增条件、边界、原因或纠正；rank 10 与 rank 4 也分别重复了其中训练耗时与 TFLOPS 部分。"
   },
-  "distilled_content": "首个用户目标：文档在 D:/Github/memory-hub/data/retrieval-eval/content-handoff/HANDOFF.md，证据和复现脚本在同目录的 evidence/ 下（本机保存，不入库）。三个最主要的突破口： 1. approved 记忆的摘要是空的：8,964 篇可检索记忆里有 6,371 篇（71%）检索用的摘要为空。这是有意隔离未审核内容的设计，不能简单恢复原摘要。反事实测试里恢复原摘要净增 18 条，但会把未审核内容混进来。建议从 approved 正文确定性地提取一份检索专用摘要。 2. 提取时保留准确的对象名和别名：359 条图通道漏召回里，有 128 条在当前检索词里一个字面匹配都没有。 3. 压缩长记忆：FTS 漏召回中 60% 集中在两条 3,000 字以上的长记忆上。 还有一个负面结果：去掉“经人工审核确认的知识”这类模板前缀，净效果是 −4，没有用。文档里写好了第一步实验和验收门槛，也列出了要改的 prompt、文件和行号。 帮我调研 优化，指定方案，必要时 orca 派发 pi codex astra 去 D:/Github/memory-hub 执行。最近用户目标：You have 1 orchestration message. Run `orca orchestration check --run run_344c2a4b0a55`.。会话结果：W2, the label-check worker, is now checking its own report before finishing. That message was only its routine status ping, and I've cleared it. W1 is still running the query variants. Neither has finished yet.",
+  "distilled_content": "用户的 MiniMind 训练环境为 Windows + RTX 5070（12GB 显存），PyTorch 正确识别。bf16 矩阵乘法实测 34.9 TFLOPS，约为理论峰值（~62 TFLOPS，FP32 累加下半速口径）的 56%，属正常水平；5070 与 3090 同一档，MiniMind README 的 3090 训练耗时可直接参考。实测：预训练 1 epoch 约 2.5～3 小时，SFT 约 3.5 小时/epoch。12GB 显存是扩展上限：加大层数/维度（L5 实验）或增大 batch 时先耗尽显存，需降 batch_size 或用梯度累积。小模型训练 MFU 一般仅 20%～40%，提升算力对提速帮助有限。另注意：训练进程在跑时（GPU 利用率 99%、显存占用 10.7GB）做基准测试会互相抢卡导致结果偏低（复测只得 ~29 TFLOPS），需等显卡空闲再测。",
   "proposed": {
    "entities": [
     {
-     "name": "memory-hub",
+     "name": "minimind",
      "type": "Project",
-     "summary": "记忆存储与检索系统。retrieval-eval 评估揭示三个主要检索漏召回来源：approved 记忆检索摘要大面积为空（有意隔离未审核内容的设计）、提取时对象名/别名丢失导致图通道无法字面匹配、超长记忆导致 FTS 漏召回集中。检索评估交接文档位于仓库相对路径 data/retrieval-eval/content-handoff/ 下。"
+     "summary": "MiniMind 小模型训练项目，训练环境为 Windows + RTX 5070（12GB 显存），PyTorch 正确识别显卡。实测预训练 1 epoch 约 2.5～3 小时，SFT 约 3.5 小时/epoch。小模型训练 MFU 一般仅 20%～40%，提升算力对提速帮助有限。",
+     "suggested_canonical": "MiniMind"
     },
     {
-     "name": "retrieval-eval-content-handoff",
-     "type": "Concept",
-     "summary": "memory-hub 检索评估交接文档（仓库相对路径 data/retrieval-eval/content-handoff/HANDOFF.md，证据与复现脚本在同目录 evidence/ 下，仅存本机不入库）。记录三条优化突破口（检索专用摘要、保留对象名与别名、压缩长记忆）、一项模板前缀负面结果，并写好了第一步实验、验收门槛及待改 prompt/文件/行号。"
+     "name": "rtx-5070",
+     "type": "Tool",
+     "summary": "RTX 5070 GPU（12GB 显存）。bf16 矩阵乘法实测 34.9 TFLOPS，约为理论峰值（~62 TFLOPS，FP32 累加下半速口径）的 56%，属正常水平；与 3090 同一档，MiniMind README 的 3090 训练耗时可直接参考。",
+     "suggested_canonical": "RTX 5070"
     },
     {
-     "name": "deterministic-retrieval-summary",
-     "type": "Concept",
-     "summary": "从 approved 记忆正文确定性提取检索专用摘要的建议方案，用于在恢复检索能力的同时继续隔离未审核内容。截至会话结束仅为交接文档/助手的建议，尚无用户确认或实施证据。"
+     "name": "gpu-benchmark-on-idle-gpu",
+     "type": "Convention",
+     "summary": "GPU 基准测试必须等显卡空闲后进行：训练进程运行中（GPU 利用率 99%、显存占用 10.7GB）做基准会互相抢卡导致结果偏低（RTX 5070 复测仅 ~29 TFLOPS，空闲时为 34.9 TFLOPS）。"
     }
    ],
    "edges": [
     {
-     "source": "retrieval-eval-content-handoff",
-     "target": "memory-hub",
-     "name": "ANALYZES",
-     "fact": "检索评估交接文档（data/retrieval-eval/content-handoff/HANDOFF.md）分析 memory-hub：8,964 篇 approved 可检索记忆中有 6,371 篇（71%）检索用摘要为空，这是有意隔离未审核内容的设计，不能简单恢复原摘要；反事实测试恢复原摘要净增 18 条召回，但会把未审核内容混进来。"
+     "source": "minimind",
+     "target": "rtx-5070",
+     "name": "USES",
+     "fact": "MiniMind 训练环境使用 Windows + RTX 5070（12GB 显存），PyTorch 正确识别该卡；5070 与 3090 算力同档，README 中 3090 的训练耗时可直接参考。"
     },
     {
-     "source": "retrieval-eval-content-handoff",
-     "target": "memory-hub",
-     "name": "IDENTIFIES_GAP_IN",
-     "fact": "文档指出 memory-hub 图通道 359 条漏召回中有 128 条在当前检索词里一个字面匹配都没有，对应优化方向是提取时保留准确的对象名和别名。"
+     "source": "rtx-5070",
+     "target": "minimind",
+     "name": "CONFIGURES",
+     "fact": "12GB 显存是 MiniMind 训练的扩展上限：加大层数/维度（L5 实验）或增大 batch 时会先耗尽显存，需降低 batch_size 或使用梯度累积。"
     },
     {
-     "source": "retrieval-eval-content-handoff",
-     "target": "memory-hub",
-     "name": "REPORTS_FTS_BOTTLENECK_IN",
-     "fact": "文档记录 memory-hub 的 FTS 漏召回中 60% 集中在两条 3,000 字以上的长记忆上，对应优化方向是压缩长记忆。"
-    },
-    {
-     "source": "retrieval-eval-content-handoff",
-     "target": "memory-hub",
-     "name": "REPORTS_NEGATIVE_RESULT_ON",
-     "fact": "文档记录一项负面结果：去除“经人工审核确认的知识”这类模板前缀的反事实实验净效果为 −4 条，该方向没有用。"
-    },
-    {
-     "source": "retrieval-eval-content-handoff",
-     "target": "deterministic-retrieval-summary",
-     "name": "PROPOSES",
-     "fact": "文档建议从 approved 正文确定性地提取一份检索专用摘要，以在恢复检索能力的同时继续隔离未审核内容；截至会话结束为文档/助手建议，尚无用户确认或实施证据。"
-    },
-    {
-     "source": "retrieval-eval-content-handoff",
-     "target": "memory-hub",
-     "name": "PLANS_TO_OPTIMIZE",
-     "fact": "用户要求基于该文档调研、指定 memory-hub 检索优化方案，必要时派发执行；文档已写好第一步实验和验收门槛并列出要改的 prompt、文件和行号，截至会话结束为既定下一步，尚无实施确认。"
+     "source": "gpu-benchmark-on-idle-gpu",
+     "target": "rtx-5070",
+     "name": "APPLIES_TO",
+     "fact": "对 RTX 5070 做基准测试需等显卡空闲：训练进程运行时（GPU 利用率 99%、显存占用 10.7GB）复测 bf16 仅得 ~29 TFLOPS，低于空闲实测的 34.9 TFLOPS。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "memory-hub",
-      "status": "exact",
+      "input_name": "minimind",
+      "status": "casefold",
       "candidates": [
        {
-        "uuid": "9d4aca07-9469-4674-9d8f-1dd087bf38c1",
-        "canonical_name": "memory-hub",
-        "match_basis": "exact",
-        "created_at": "2026-11-13T16:22:55.369464000+00:00",
-        "group_id": "project:mh-sidecar",
-        "summary": "memory-hub 是对 approved 记忆做图通道与 FTS 检索的项目（仓库根 memory-hub）。交接文档在仓库相对路径 data/retrieval-eval/content-handoff/HANDOFF.md，证据与复现脚本在同目录 evidence/（仅本机保存、不入库），文档写好了第一步实验、验收门槛及要改的 prompt、文件和行号。三个突破口：1) approved "
+        "uuid": "954cdcb6-8e7a-4025-8c92-121694f59de3",
+        "canonical_name": "MiniMind",
+        "match_basis": "casefold",
+        "created_at": "2026-11-22T12:49:27.203437000+00:00",
+        "group_id": "project:minimind",
+        "summary": "MiniMind 是小参数 LLM 训练学习项目（约 6400 万参数，仓库根含 trainer/、learn/、scripts/、model/），覆盖分词→预训练→SFT→LoRA→DPO/RL 全流程。用户已完成预训练（trainer/train_pretrain.py，2.5～3 小时/epoch）、全量 SFT（trainer/train_full_sft.py，接续预训练权重，初始 lo"
        }
       ]
      },
      {
-      "input_name": "retrieval-eval-content-handoff",
-      "status": "new",
-      "candidates": []
+      "input_name": "rtx-5070",
+      "status": "suspected",
+      "candidates": [
+       {
+        "uuid": "182b5663-339a-4573-9225-b1da5ed5fa02",
+        "canonical_name": "RTX 5070",
+        "match_basis": "suspected",
+        "created_at": "2026-11-22T12:49:27.203636000+00:00",
+        "group_id": "project:minimind",
+        "summary": "据称在 RTX 5070 上跑一轮 MiniMind 预训练约 1～2 小时；会话中还提到用户的 GPU 为 RTX 5070（助手转述，未在本次正文中由用户直接确认）。\n入门路线第 0 关为装 PyTorch 验证 GPU（会话结束时 PyTorch 仍在后台下载，GPU 验证未完成）；用户已购买《动手学深度学习》PyTorch 版纸质书。\nminimind-learning 项目的既定下一步（"
+       }
+      ]
      },
      {
-      "input_name": "deterministic-retrieval-summary",
+      "input_name": "gpu-benchmark-on-idle-gpu",
       "status": "new",
       "candidates": []
      }
@@ -950,164 +516,201 @@
   }
  },
  {
-  "memory_id": "01a1d758-e0b8-7a9c-81b2-5ef61a57ae66",
-  "session_id": "claude:mh-sidecar:2e79b6e4-4568-47e4-a6d4-80e57928bf2e",
+  "memory_id": "01a2522c-e6e6-7b8e-83d1-c2b6d096de16",
+  "session_id": "claude:maindev:c8254ac6-57b4-417e-ae0a-f35792690e14",
   "session_version": null,
   "scope_type": "project",
-  "group_id": "project:mh-sidecar",
+  "group_id": "project:maindev",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-11-13T23:59:22.669933Z",
-  "snapshot_token": "rs1:a02f391395e6786c5a0137e360f2d658cbfe1809bf5a9ad042de9c9de059656a",
-  "review_id": "01a1d759-6821-747e-a0b2-212a01888f63",
-  "project_id": "mh-sidecar",
-  "memory_type": "session_summary",
-  "summary": "文档在 D:/Github/memory-hub/data/retrieval-eval/content-handoff/HANDOFF.md，证据和复现脚本在",
-  "created_at": "2026-11-13T23:58:43.215353Z",
+  "updated_at": "2026-12-07T20:34:05.611676Z",
+  "snapshot_token": "rs1:08462db88b919348512ada86d87e6c2b5fe568474ddb91cd539a48e239bab8ea",
+  "review_id": "01a25236-3e2d-7067-b627-6224d2352be7",
+  "project_id": "maindev",
+  "memory_type": "dream_experience",
+  "summary": "团队 skill 选取日志服务端不可用：日志接口不接受 API token，需在 .env 配 PYAUTO_USER/PYAUTO_PASSWORD",
+  "created_at": "2026-12-07T20:33:36.277657Z",
   "entity_count": 2,
   "edge_count": 1,
   "novelty": {
    "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆中有长期价值的事实（approved 摘要为空占 71% 及检索专用摘要建议、128 条图通道漏召回无字面匹配、FTS 漏召回 60% 集中于两条长记忆、去模板前缀净效果 −4 的负面结果、文档与证据位置）已逐字存在于各历史候选中；唯一差异是『W2 又一次例行状态 ping、W1 在重放基线』这类瞬时编排状态，无长期价值，不构成新增条件、纠正或决策。"
+   "admission": "evolution",
+   "rationale": "核心事实（日志接口不接受 API token、需 .env 配 PYAUTO_USER/PYAUTO_PASSWORD 或服务端放开）已被多个历史候选覆盖，但新记忆补充了 D:/SkillCache/skills-select.jsonl 团队快照缺失这一旧记忆未明确记录的细节，构成 REFINES 而非完全重复。"
   },
-  "distilled_content": "首个用户目标：文档在 D:/Github/memory-hub/data/retrieval-eval/content-handoff/HANDOFF.md，证据和复现脚本在同目录的 evidence/ 下（本机保存，不入库）。三个最主要的突破口： 1. approved 记忆的摘要是空的：8,964 篇可检索记忆里有 6,371 篇（71%）检索用的摘要为空。这是有意隔离未审核内容的设计，不能简单恢复原摘要。反事实测试里恢复原摘要净增 18 条，但会把未审核内容混进来。建议从 approved 正文确定性地提取一份检索专用摘要。 2. 提取时保留准确的对象名和别名：359 条图通道漏召回里，有 128 条在当前检索词里一个字面匹配都没有。 3. 压缩长记忆：FTS 漏召回中 60% 集中在两条 3,000 字以上的长记忆上。 还有一个负面结果：去掉“经人工审核确认的知识”这类模板前缀，净效果是 −4，没有用。文档里写好了第一步实验和验收门槛，也列出了要改的 prompt、文件和行号。 帮我调研 优化，指定方案，必要时 orca 派发 pi codex astra 去 D:/Github/memory-hub 执行。最近用户目标：You have 1 orchestration message. Run `orca orchestration check --run run_344c2a4b0a55`.。会话结果：That was another routine status ping from W2, the label-check worker, saying it's still investigating. I've cleared it. W1 is replaying the baseline. Neither has finished or asked anything new.",
+  "distilled_content": "routing 审计拉取团队服务端日志失败：日志接口不接受 API token 认证。恢复办法：在本机 .env 中配置 PYAUTO_USER / PYAUTO_PASSWORD，或让服务端放开 API token 访问。在恢复前，审计只能用本机数据（D:/SkillCache/skills-select.jsonl 团队快照缺失），结论覆盖面受限。",
   "proposed": {
    "entities": [
     {
-     "name": "memory-hub",
-     "type": "Project",
-     "summary": "检索增强记忆库项目。其检索评估交接文档（仓库相对路径 data/retrieval-eval/content-handoff/HANDOFF.md，证据与复现脚本在同目录 evidence/ 下，仅本机保存不入库）给出三大优化突破口：1）8,964 篇可检索 approved 记忆中 6,371 篇（71%）检索用摘要为空（系有意设计，见 approved-summary-isolation）；2）359 条图通道漏召回中有 128 条与当前检索词无任何字面匹配，需提取时保留准确的对象名和别名；3）FTS 漏召回的 60% 集中在两条 3,000 字以上的长记忆上，需压缩长记忆。负面结果：去掉“经人工审核确认的知识”模板前缀净效果为 −4，无用。文档中已写好第一步实验与验收门槛及要改的 prompt、文件和行号，尚无实施确认。"
+     "name": "routing-audit",
+     "type": "Tool",
+     "summary": "routing 审计流程，需拉取团队服务端日志形成完整结论。当前服务端日志接口不接受 API token 认证导致拉取失败；恢复方式为在本机 .env 配置 PYAUTO_USER/PYAUTO_PASSWORD，或由服务端放开 API token 访问。在认证恢复前，审计只能使用本机 skills-select 快照数据（团队快照缺失），结论覆盖面受限。"
     },
     {
-     "name": "approved-summary-isolation",
-     "type": "Decision",
-     "summary": "memory-hub 有意将 approved 记忆的检索用摘要置空以隔离未审核内容的设计决策；反事实测试恢复原摘要虽净增 18 条命中，但会把未审核内容混入，因此不简单恢复。"
+     "name": "pyauto-credentials",
+     "type": "Convention",
+     "summary": "访问团队服务端日志的凭证配置约定：在本机 .env 中配置 PYAUTO_USER 与 PYAUTO_PASSWORD 两个键（仅存键名、不含值），用于替代不被日志接口接受的 API token 认证；另一备选是由服务端放开 API token 访问。"
     }
    ],
    "edges": [
     {
-     "source": "approved-summary-isolation",
-     "target": "memory-hub",
+     "source": "pyauto-credentials",
+     "target": "routing-audit",
      "name": "APPLIES_TO",
-     "fact": "memory-hub 有意将 approved 记忆的检索摘要置空以隔离未审核内容；反事实恢复原摘要净增 18 条但会混入未审核内容，故不简单恢复；评估文档建议改为从 approved 正文确定性地提取一份检索专用摘要（建议，尚无实施确认）。"
+     "fact": "团队服务端日志接口当前不接受 API token 认证，routing 审计可通过在本机 .env 配置 PYAUTO_USER/PYAUTO_PASSWORD 恢复拉取（或服务端放开 token 访问）；截至记录时认证未恢复，审计仅能用本机数据、团队快照缺失，结论覆盖面受限。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "memory-hub",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "9d4aca07-9469-4674-9d8f-1dd087bf38c1",
-        "canonical_name": "memory-hub",
-        "match_basis": "exact",
-        "created_at": "2026-11-13T16:22:55.369464000+00:00",
-        "group_id": "project:mh-sidecar",
-        "summary": "memory-hub 是对 approved 记忆做图通道与 FTS 检索的项目（仓库根 memory-hub）。交接文档在仓库相对路径 data/retrieval-eval/content-handoff/HANDOFF.md，证据与复现脚本在同目录 evidence/（仅本机保存、不入库），文档写好了第一步实验、验收门槛及要改的 prompt、文件和行号。三个突破口：1) approved "
-       }
-      ]
+      "input_name": "routing-audit",
+      "status": "new",
+      "candidates": []
      },
      {
-      "input_name": "approved-summary-isolation",
+      "input_name": "pyauto-credentials",
       "status": "new",
       "candidates": []
      }
     ]
    }
   },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
+  "flags": [],
   "suggestion": {
-   "action": "escalate",
-   "auto": false,
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
    "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
+    "确定性检查全过"
+   ]
   }
  },
  {
-  "memory_id": "01a1d753-8a5e-7cd6-839a-e1f9c732fd75",
-  "session_id": "claude:mh-sidecar:2e79b6e4-4568-47e4-a6d4-80e57928bf2e",
+  "memory_id": "01a2522c-e58c-7885-b7a4-2d5630a7d3db",
+  "session_id": "claude:maindev:c8254ac6-57b4-417e-ae0a-f35792690e14",
   "session_version": null,
   "scope_type": "project",
-  "group_id": "project:mh-sidecar",
+  "group_id": "project:maindev",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-11-13T23:53:23.187906Z",
-  "snapshot_token": "rs1:10619ddb1fee01cdc3d0d0d07253009db36171f7e28c19f1784ce78f05bd50f7",
-  "review_id": "01a1d753-e8b3-7550-af04-0a5c75491336",
-  "project_id": "mh-sidecar",
-  "memory_type": "session_summary",
-  "summary": "文档在 D:/Github/memory-hub/data/retrieval-eval/content-handoff/HANDOFF.md，证据和复现脚本在",
-  "created_at": "2026-11-13T23:52:42.911213Z",
-  "entity_count": 2,
-  "edge_count": 1,
+  "updated_at": "2026-12-07T20:33:05.124002Z",
+  "snapshot_token": "rs1:8c61884e4b3bf618a093c0452bcfa14c41d13b442bfa6a478f86761496b8916e",
+  "review_id": "01a25235-45f7-7b2c-821c-ed659543fde2",
+  "project_id": "maindev",
+  "memory_type": "dream_experience",
+  "summary": "skill routing 审计基线：unreal-cpp-workflow 连续 4 期 precision 最差，主因是多选非漏选",
+  "created_at": "2026-12-07T20:32:32.734880Z",
+  "entity_count": 4,
+  "edge_count": 3,
   "novelty": {
    "status": "completed",
    "admission": "duplicate",
-   "rationale": "三个检索突破口、负面结果、文档路径等全部长期事实与候选原文完全一致；新记忆唯一的差异是会话结果中『W2 仍在 label check、W1 正在准备 query variants、两者均未完成』这一例行状态，与候选 1 记录的同一编排 run 的进行中状态一致，未新增条件、纠正、决策或结果。"
+   "rationale": "新记忆陈述的每项长期事实——整体指标（42%/60%/92%）、多选而非漏选的错误模式、unreal-cpp-workflow 连续 4 期最差（precision 0.09）、openspec-explore/main-plugins/teamcity-package-pipeline/engine-engine 的误选精度、main-source-projectlungfishcommandlets 漏选、榜单减少系 30 天窗口滚动而非修复、人工验收 0 例导致回放结论不可靠、engine-engine 记录项目对引擎的修改——均已在候选 1（同一日 2026-11-23 的审计会话总结）中以同等或更详细的形式覆盖，未新增条件、边界、原因或决策。"
   },
-  "distilled_content": "首个用户目标：文档在 D:/Github/memory-hub/data/retrieval-eval/content-handoff/HANDOFF.md，证据和复现脚本在同目录的 evidence/ 下（本机保存，不入库）。三个最主要的突破口： 1. approved 记忆的摘要是空的：8,964 篇可检索记忆里有 6,371 篇（71%）检索用的摘要为空。这是有意隔离未审核内容的设计，不能简单恢复原摘要。反事实测试里恢复原摘要净增 18 条，但会把未审核内容混进来。建议从 approved 正文确定性地提取一份检索专用摘要。 2. 提取时保留准确的对象名和别名：359 条图通道漏召回里，有 128 条在当前检索词里一个字面匹配都没有。 3. 压缩长记忆：FTS 漏召回中 60% 集中在两条 3,000 字以上的长记忆上。 还有一个负面结果：去掉“经人工审核确认的知识”这类模板前缀，净效果是 −4，没有用。文档里写好了第一步实验和验收门槛，也列出了要改的 prompt、文件和行号。 帮我调研 优化，指定方案，必要时 orca 派发 pi codex astra 去 D:/Github/memory-hub 执行。最近用户目标：You have 1 orchestration message. Run `orca orchestration check --run run_344c2a4b0a55`.。会话结果：That was another routine status ping from W2, the label-check worker, which is still investigating. I've cleared it. W1 is preparing its query variants. Neither has finished or asked anything new.",
+  "distilled_content": "2026-11-23 routing 审计结果：完全一致率 42%，precision 60%，recall 92%，错误模式是选得太多而非漏选。误选重灾区：unreal-cpp-workflow precision 0.09（连续 4 期最差）、openspec-explore 与 main-plugins precision 0、teamcity-package-pipeline 0.17、engine-engine 0.33。唯一漏选上榜的是 main-source-projectlungfishcommandlets（recall 0.33，prompt 点名其目录文件仍未选中）。注意：榜单减少 9 个 skill 大多是旧误选案例滚出 30 天窗口所致，并非 description 修好；且人工验收确认仍为 0 例，回放测试结论可靠性不足。engine-engine 类 skill 的陷阱：它记录的是项目对引擎的修改而非通用原理，讲引擎源码的 prompt 会误选中它。",
   "proposed": {
    "entities": [
     {
-     "name": "memory-hub",
-     "type": "Project",
-     "summary": "记忆检索质量评估所在仓库。检索评估交接文档位于仓库相对路径 data/retrieval-eval/content-handoff/HANDOFF.md，证据与复现脚本在同目录 evidence/ 下（本机保存，不入库）；文档已写好第一步实验、验收门槛及待修改的 prompt、文件和行号。用户要求基于该文档调研优化检索并指定方案。"
+     "name": "skill-routing",
+     "type": "Concept",
+     "summary": "技能（skill）路由选择机制。2026-11-23 审计结果：完全一致率 42%、precision 60%、recall 92%，错误模式是选得太多而非漏选；误选重灾区还包括 openspec-explore 与 main-plugins（precision 0）、teamcity-package-pipeline（0.17）。注意：榜单减少 9 个 skill 大多是旧误选案例滚出 30 天窗口所致，并非 description 修好；人工验收确认仍为 0 例，回放测试结论可靠性不足。"
     },
     {
-     "name": "memory-hub-retrieval-eval",
-     "type": "Concept",
-     "summary": "memory-hub 检索漏召回诊断（来自 content-handoff 交接文档）。三个主要突破口：1) 8,964 篇 approved 可检索记忆中 6,371 篇（71%）检索用摘要为空，系隔离未审核内容的有意设计，不能简单恢复；反事实测试恢复原摘要净增 18 条但会混入未审核内容，文档建议改为从 approved 正文确定性提取检索专用摘要。2) 359 条图通道漏召回中 128 条在当前检索词中无任何字面匹配，提示提取时需保留准确对象名和别名。3) FTS 漏召回 60% 集中在两条 3,000 字以上长记忆上，建议压缩长记忆。负面结果：去掉“经人工审核确认的知识”模板前缀净效果为 −4，无收益。以上改进方向均为文档建议，尚无实施确认。"
+     "name": "unreal-cpp-workflow",
+     "type": "Tool",
+     "summary": "技能（skill）。截至 2026-11-23 routing 审计，precision 仅 0.09，连续 4 期为误选最严重的 skill。"
+    },
+    {
+     "name": "engine-engine",
+     "type": "Tool",
+     "summary": "技能（skill），记录的是项目对引擎的修改而非通用引擎原理；讲引擎源码的 prompt 会误选中它。2026-11-23 routing 审计 precision 0.33。"
+    },
+    {
+     "name": "main-source-projectlungfishcommandlets",
+     "type": "Tool",
+     "summary": "技能（skill），2026-11-23 routing 审计中唯一漏选上榜者（recall 0.33），prompt 点名其目录文件时仍未被选中。",
+     "suggested_canonical": "Main/Source/ProjectLungfishCommandlets/"
     }
    ],
    "edges": [
     {
-     "source": "memory-hub-retrieval-eval",
-     "target": "memory-hub",
-     "name": "APPLIES_TO",
-     "fact": "memory-hub 检索质量交接文档诊断出三个漏召回方向——approved 记忆检索摘要 71% 为空（有意隔离设计，建议确定性提取检索专用摘要而非恢复原摘要）、128/359 条图通道漏召回缺乏字面匹配（需保留对象名与别名）、FTS 漏召回 60% 集中于两条 3,000 字以上长记忆（需压缩）——并确认去除“经人工审核确认的知识”模板前缀为负面方案（净 −4）；改进方向均为文档建议，尚无实施确认。"
+     "source": "unreal-cpp-workflow",
+     "target": "skill-routing",
+     "name": "LOW_PRECISION_IN",
+     "fact": "截至 2026-11-23 审计，unreal-cpp-workflow 在 skill routing 中 precision 仅 0.09，连续 4 期为误选重灾区之首。"
+    },
+    {
+     "source": "engine-engine",
+     "target": "skill-routing",
+     "name": "LOW_PRECISION_IN",
+     "fact": "engine-engine 在 2026-11-23 routing 审计中 precision 0.33；它记录的是项目对引擎的修改而非通用引擎原理，因此讲引擎源码的 prompt 会误选中它。"
+    },
+    {
+     "source": "main-source-projectlungfishcommandlets",
+     "target": "skill-routing",
+     "name": "UNDERSELECTED_IN",
+     "fact": "main-source-projectlungfishcommandlets 是 2026-11-23 routing 审计中唯一漏选上榜的 skill（recall 0.33），prompt 点名其目录文件时仍未被选中。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "memory-hub",
+      "input_name": "skill-routing",
       "status": "exact",
       "candidates": [
        {
-        "uuid": "9d4aca07-9469-4674-9d8f-1dd087bf38c1",
-        "canonical_name": "memory-hub",
+        "uuid": "5e71a476-eaf0-4a56-a36a-996f8bb9ffa6",
+        "canonical_name": "skill-routing",
         "match_basis": "exact",
-        "created_at": "2026-11-13T16:22:55.369464000+00:00",
-        "group_id": "project:mh-sidecar",
-        "summary": "memory-hub 是对 approved 记忆做图通道与 FTS 检索的项目（仓库根 memory-hub）。交接文档在仓库相对路径 data/retrieval-eval/content-handoff/HANDOFF.md，证据与复现脚本在同目录 evidence/（仅本机保存、不入库），文档写好了第一步实验、验收门槛及要改的 prompt、文件和行号。三个突破口：1) approved "
+        "created_at": "2026-10-29T20:21:30.161525000+00:00",
+        "group_id": "project:maindev",
+        "summary": "skill-routing 的 skill description 编写必须遵守 skill-description-format-rules 格式约定：不得包含 `<` 或 `>` 字符，不得包含 `: `（冒号+空格），且需控制长度避免过长；该约定源自一次覆盖 274 个 skill description 的格式审计，发现 4 个含尖括号、6 个含 `: `、45 个过长。\nskill-ro"
        }
       ]
      },
      {
-      "input_name": "memory-hub-retrieval-eval",
+      "input_name": "unreal-cpp-workflow",
       "status": "exact",
       "candidates": [
        {
-        "uuid": "c1f13529-8335-4e37-951f-20ed7b63d6d0",
-        "canonical_name": "memory-hub-retrieval-eval",
+        "uuid": "73afed36-29a7-47b3-bd4c-a3dea47ff2d4",
+        "canonical_name": "unreal-cpp-workflow",
         "match_basis": "exact",
-        "created_at": "2026-11-13T16:22:55.369514000+00:00",
-        "group_id": "project:mh-sidecar",
-        "summary": "memory-hub-retrieval-eval 是 memory-hub 项目的检索质量评估，针对其 approved 记忆的图通道与 FTS 检索；交接文档位于仓库相对路径 data/retrieval-eval/content-handoff/HANDOFF.md，证据与复现脚本在同目录 evidence/ 下（本机保存、不入库）。\napproved-retrieval-summary-e"
+        "created_at": "2026-11-02T02:06:58.911992000+00:00",
+        "group_id": "project:maindev",
+        "summary": "2026-11-02 路由审计快照中 unreal-cpp-workflow 误选最多,precision 仅 0.09;助手建议收窄其 description 并走回放门,截至会话结束尚无用户确认或实施证据。\nrouting-audit-followups 包含收窄 unreal-cpp-workflow 的 description 并回放这一待交互处理事项，截至会话结束尚无用户批准或实施确认。"
+       }
+      ]
+     },
+     {
+      "input_name": "engine-engine",
+      "status": "exact",
+      "candidates": [
+       {
+        "uuid": "07cb5201-9fa6-468b-ade4-44de703c2fc2",
+        "canonical_name": "engine-engine",
+        "match_basis": "exact",
+        "created_at": "2026-12-07T05:57:28.351217000+00:00",
+        "group_id": "project:maindev",
+        "summary": "本周 routing 审计报警 skill 中，engine-engine 存在「选太多」问题（6 个报警 skill 之一）。"
+       }
+      ]
+     },
+     {
+      "input_name": "main-source-projectlungfishcommandlets",
+      "status": "suspected",
+      "candidates": [
+       {
+        "uuid": "7ffee4d8-3631-44c0-97a5-2f32097a294a",
+        "canonical_name": "Main/Source/ProjectLungfishCommandlets/",
+        "match_basis": "suspected",
+        "created_at": "2026-08-19T16:16:03.311605000+00:00",
+        "group_id": "project:maindev",
+        "summary": "The directory Main/Source/ProjectLungfishCommandlets/ is referenced in the context of exploring custom WorldPartition builder and Foliage-related commandlet patterns in ProjectLungfish. The search was"
        }
       ]
      }
