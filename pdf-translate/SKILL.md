@@ -11,13 +11,14 @@ description: 本机 PDFMathTranslate (pdf2zh) 论文 PDF 翻译工具的安装�
 
 ## 快速使用
 
+**输出目录：除非用户另行指定，PDF 和 EPUB 的译本都放在各自源文件所在目录，保留原件。** 批量翻译也按每个源文件分别确定目录。EPUB 工具默认如此；`pdf2zh-kimi` 不指定 `-o` 时会写入当前工作目录，因此显式传入源目录：
+
 ```bash
-pdf2zh-kimi paper.pdf          # 翻译，输出 paper-mono.pdf（纯中文）+ paper-dual.pdf（中英对照）
-pdf2zh-kimi paper.pdf -p 1-5   # 只翻指定页
-pdf2zh-kimi -i                 # Web GUI（http://localhost:7860）
+pdf="/path/to/paper.pdf"
+pdf2zh-kimi "$pdf" -o "$(dirname "$pdf")"   # 在原件旁生成 paper-mono.pdf（纯中文）和 paper-dual.pdf（中英对照）
 ```
 
-输出文件生成在**当前工作目录**（不是输入 PDF 所在目录），运行前先 `cd` 到想要的输出目录。速度约 15–20 秒/页（kimi-k3 推理模型），长文档放后台跑。
+只翻指定页时在同一命令末尾追加 `-p 1-5`；Web GUI 用 `pdf2zh-kimi -i`（http://localhost:7860）。速度约 15–20 秒/页（kimi-k3 推理模型），长文档放后台跑。
 
 ## 详细参考（按需读取）
 
