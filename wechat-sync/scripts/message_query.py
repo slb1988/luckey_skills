@@ -92,6 +92,7 @@ class Messages:
             raise ExportError("尚未生成消息库，请先启动同步。")
         db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=2)
         db.row_factory = sqlite3.Row
+        db.execute('PRAGMA temp_store=MEMORY')
         db.execute("PRAGMA query_only=ON")
         if db.execute("PRAGMA application_id").fetchone()[0] != APP_ID:
             db.close()

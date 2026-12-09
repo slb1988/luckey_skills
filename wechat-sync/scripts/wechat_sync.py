@@ -23,6 +23,7 @@ from keychain_store import Keychain, account_id
 from local_api import LocalAPI
 from message_query import Messages, integer
 from sync_engine import MESSAGE_FILE, MESSAGE_TABLE, SyncEngine
+from collector_storage import require_storage, log_path, managed, OUTPUT
 
 HOME = Path.home() / "Library/Application Support/WeChat-Export"
 EXPORT_CACHE = Path.home() / "Library/Caches/wechat-export"
@@ -85,6 +86,7 @@ def config(home):
     if not 1 <= value.get("interval", 0) <= 3600:
         raise ExportError("同步间隔无效，请重新初始化。")
     value["api_port"] = integer(value.get("api_port", 8765), "port", 0, 65535)
+    require_storage(value)
     return value
 
 
@@ -119,10 +121,13 @@ def configure(account, secret, *, home=HOME, interval=3):
     with guard:
         count = verify_live(account, secret)
         identifier = account_id(account)
-        Keychain().put(identifier, secret)
         value = {"format": 1, "account": str(account), "keychain_account": identifier,
                  "output": str(home / "accounts" / identifier[:16] / "messages.sqlite3"),
                  "interval": interval, "initialized_at": time.time()}
+        if managed(value):
+            value['output'] = str(OUTPUT)
+            require_storage(value)
+        Keychain().put(identifier, secret)
         write_json(home / "config.json", value)
         print(f"已验证 {count} 个消息库的只读连接，密钥已保存到登录钥匙串。", flush=True)
         return value
@@ -161,9 +166,9 @@ def start(home=HOME, port=None):
         verify_live(value["account"], secret)
         (home / "stop.request").unlink(missing_ok=True)
         instance = uuid.uuid4().hex
-        logfile = home / "worker.log"
+        logfile = log_path(value, home)
         if logfile.exists() and logfile.stat().st_size > 128 * 1024:
-            os.replace(logfile, home / "worker.previous.log")
+            os.replace(logfile, logfile.with_name("worker.previous.log"))
         with logfile.open("ab", buffering=0) as log:
             process = subprocess.Popen([
                 sys.executable, str(SCRIPT), "worker", "--home", str(home),
@@ -230,13 +235,22 @@ def worker(home, lock_fd, instance):
             raise ExportError("导出或初始化正在进行，请结束后再启动同步。") from None
         library()  # Load all bundled code before acknowledging startup; no runtime copy needed.
         write_json(home / "status.json", status)
-        with SyncEngine(value["account"], value["output"], secret) as engine:
+        if Path(value["output"]).absolute() == Path('/Volumes/Data/wechat-sync/collector/accounts/62eae94b5747f212/messages.sqlite3'):
+            project = '/Volumes/Data/wechat-sync'
+            if project not in sys.path:
+                sys.path.insert(0, project)
+            from production_collector_entry import worker_engine
+            engine_context = worker_engine(value["account"], value["output"], secret, inherited_lock.fileno())
+        else:
+            engine_context = SyncEngine(value["account"], value["output"], secret)
+        with engine_context as engine:
             secret = None
             api = LocalAPI(home, value["output"], value["api_port"], lambda: get_status(home))
             status.update(state="running", output=value["output"], api_url=api.url, errors=[])
             write_json(home / "status.json", status)
             last_errors = None
             while not should_stop():
+                require_storage(value)
                 status.update(engine.poll(should_stop))
                 write_json(home / "status.json", status)
                 errors = status["errors"]
@@ -286,7 +300,7 @@ def show_status(home=HOME):
         print("结果数据库：" + value["output"])
     if status.get("api_url") and status["running"]:
         print("查询接口：" + status["api_url"])
-    print("运行日志：" + str(home / "worker.log"))
+    print("运行日志：" + str(log_path(config(home), home)))
 
 
 def export_jsonl(home=HOME, output=None):
@@ -296,6 +310,8 @@ def export_jsonl(home=HOME, output=None):
         raise ExportError("尚未生成消息数据库，请先启动持续同步。")
     destination = Path(output).expanduser().resolve() if output else (
         database.parent / ("messages-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".jsonl"))
+    if managed(value) and Path('/Volumes/Data/wechat-sync/collector') not in destination.parents:
+        raise ExportError('Migrated collector exports must remain on Data collector storage')
     account = Path(value["account"]).resolve()
     if destination == account or account in destination.parents:
         raise ExportError("导出路径不能位于微信账号目录中。")

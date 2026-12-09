@@ -70,6 +70,7 @@ class SyncEngine:
                 pass
             self.output.chmod(0o600)
         self.store = sqlite3.connect(self.output, timeout=5)
+        self.store.execute('PRAGMA temp_store=MEMORY')
         self.store.row_factory = sqlite3.Row
         identifier = self.store.execute("PRAGMA application_id").fetchone()[0]
         tables = self.store.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]

@@ -11,15 +11,35 @@ description: "在 macOS 上同步、搜索、查询及限定导出用户本地�
 
 ## 本机正式成品：固定目录优先
 
-本机现有正式档案与发布页面统一在 `~/.violoop/workspace/wechat-sync/`。用户要求后续同步、导出和显示更新同一份正式成品，不再创建带日期的生产目录。先读该目录的 `README.md`、`AGENTS.md`；旧日期目录仅为历史回退，不作为当前数据源。
+用户已指定并迁移正式档案与发布页面至 `/Volumes/Data/wechat-sync/`。后续档案、媒体、备份及验证临时文件均使用该卷；必须核实 `/Volumes/Data` 已挂载，缺失则停止，不创建假挂载目录、不回退旧内盘路径。用户要求后续同步、导出和显示更新同一份正式成品，不再创建带日期的生产目录。先读该目录的 `README.md`、`AGENTS.md`；旧 workspace 目录仅为待审查历史副本，不作为当前写入目标。当前已授权账号的采集来源也已迁至 `collector/accounts/<账号标识>/messages.sqlite3`（以现有 config 的 output 和 `collector/generation-profile.json` 为准）；WAL/journal 随 DB 位于 Data，工作/临时目录为 `collector/work/`、`collector/work/tmp/`。Application Support 仅保留小型配置、状态、原 worker.lock、凭据引用与内盘回退原件；不搬凭据、不动其他账号或微信原库。迁移结果及当前状态须核对 `validation/collector-migration-20261206-2245/`，不能仅凭本文宣称完成。
+
+迁移后新增的跨代合并工具及 `sync_once.sh --execute --mode auto` 只处理已有采集结果；先核对正式目录 `GENERATION-MERGE.md`、receipt/marker 和当前真实验证结果。fast active 后必须遵守 [fast 同步操作](references/fast-sync-operations.md)，旧文档中的 update/full 默认建议不得覆盖当前 guard。`--collect` 当前禁用，不可宣称采集已自动串联。采集和发布必须串行，禁止采集写入期间对来源库做长事务扫描或发布。遇 generation 变化不得删除保护或直接替换 sources；需验证身份映射、保留旧 canonical 行和媒体、完整保存修订，并完成实库演练及发布验证。
 
 - 全量消息主库：`data/all-current-messages.sqlite3`；已有关联档案：`data/chat.sqlite`；媒体：`media/`；页面资源在正式根目录。不可误用双会话库作为全量网页数据源。
-- 后续用户授权同步/更新时，采集与发布是两个步骤：原采集器成功后，确认已授权来源、账号及 schema，再执行正式目录的 `update.sh --source "$SOURCE" --dry-run`，核查后执行 `update.sh --source "$SOURCE"`。只启动原采集器不等于网页数据已更新。来源必须使用绝对路径，不得猜测或擅自扩大账号范围。
-- `update.sh` 是全会话事务 upsert，保留来源缺失消息、修订与已有媒体。禁止以复制新库覆盖正式主库，禁止运行旧双会话 incremental 或 bootstrap 覆盖成品。代际变化被拒绝时停下审查，不能绕过防护。
+- 后续用户授权同步/更新时，采集与发布是两个步骤：核对 fast receipt/marker、已授权来源、账号及 schema；采集成功并确认停写后，已有采集来源的发布入口为正式目录 `sync_once.sh --execute --mode auto`。worker 补丁已安装不等于新采集已验收，只启动采集器也不等于网页数据已更新。来源使用绝对路径，不猜测或扩大账号范围。
+- fast active 后，原 `update.sh` / full 不是常规入口，不能绕过 guard、删 marker 或替换库。遇 `reconcile_required` 先停写诊断，仅在原因、影响与许可明确后走受审全量流程，不能自动 fallback full。保留来源缺失消息、修订与已有媒体；禁止复制新库覆盖正式主库或用旧双会话 incremental/bootstrap 覆盖成品。
 - 服务入口为正式目录 `start.sh`，端口 8876；更新提交后刷新网页即可，无需例行重启。先核对现有服务，避免重复启动。当前启动器监听 0.0.0.0、无鉴权；启动或重启前遵守下文局域网风险确认要求，历史批准不代替新授权。
 - 正式成品与通用 viewer.py 的目录结构不同：**不得直接把正式根目录传给通用 `bootstrap/incremental/media/serve --output`**。新媒体只按精确身份和已批准清单适配进正式 `data/`、`media/`，使用锁和事务，保留原件；消息同步不代表媒体恢复，不擅自读取媒体索引密钥或全量扫描。
-- 验收包括：全量会话/群聊与消息计数、重复更新幂等、已有媒体保留、网页能读取更新、聊天顶部唯一会话 ID；不要只验两个测试会话。具体命令和限制以正式目录 README 为准。
-- 这不是定时任务或自动发布守护进程；未获用户要求不新增计划任务。原采集数据仍位于其 Application Support 路径，正式展示成品在上述固定目录，两者不可混淆。
+- 首次基线需一次全量对账；正常增量按 receipt/checkpoint、当轮事务和变化范围验证，复用未漂移证据，不每次全库 hash、复制演练或全媒体扫描。验收覆盖会话/群聊与消息计数、幂等、旧媒体保留及新增附件可用性、网页读取与唯一会话 ID；不以少数测试会话代表全库。新增附件是同步重点，消息入库/旧媒体保留不证明新增附件可用。
+- 这不是定时任务或自动发布守护进程；未获用户要求不新增计划任务。采集数据位于正式根的 `collector/`，正式展示数据位于 `data/`；二者不可混淆。旧内盘采集副本只作回退，未经确认不得删除、继续写入或重新接回生产。
+
+## 可迁移工具与冻结代码归档（新增）
+
+本轮流程规则见 [媒体批次恢复与迁移](references/media-batch-portability.md)。新工具及依赖闭包在 `scripts/media_portable_v1/`；先读其 `README.md`。通用 preflight 默认只做文件系统/配置检查，不打开 DB、不联网、不执行发布；HTTP 工具默认离线校验，联网必须显式授权。root、mount、Python、account、runtime、HOME worker/witness 均须由目标机器明确绑定，不从旧路径猜测。
+
+`frozen/` 中的 `.py.txt` 是脱敏后的实际代码依赖快照，只供审查，不是生产可执行发布包；禁止改后缀重放、改旧 pins 或从技能升级生产。缺少私人 manifest、ledger、release binding、授权和运行依赖是有意的安全边界。原生产代码及旧路径仍保留，当前进程依赖完全不变。迁移先重新绑定系统 Keychain/安全存储引用，绝不导出密钥或复用旧授权。通用可运行工具与冻结参考代码不能混为一谈。
+
+## 同步交付强约束（操作前必读）
+
+执行同步、跨代发布、迁移或媒体修复前，必须读取 [操作教训与验收清单](references/operations-lessons.md)；fast active、异常初始化及受限回滚另读 [fast 同步操作](references/fast-sync-operations.md)。它们是操作规范与验证门槛，不代表全部防护已由代码实现。
+
+- 用户“一次同步”须在授权范围内连续完成：采集 → 确认停止 → 身份/代际审计 → 发布 → 已获许可的 HTTP/网页验收；服务未启动则独立报告展示未验收，不以启动服务冒充同步。`--collect` 当前禁用，必须显式串行衔接，不能只 dispatch 后等待用户催办。生产授权与检查齐备后连续执行，不无限重复全量验证或审查。
+- 跨 generation 必须按唯一 `(conversation, serverid)` 对账，保全 canonical 全字段、fingerprint、旧修订和版本重建；快照 A→B→A 复用须严格验证，不能 `INSERT IGNORE` 掩盖冲突。锁竞争以证据归因，采集期间不长读来源库。
+- 先测真实磁盘与字节预算；迁移须校验、切换再确认删除，不能整删含 decoder 或独有原件的旧目录。WAL 非空不等于损坏；只读验证须包含一致的 DB/WAL 或逻辑快照，不用 `immutable` 绕过。
+- 新媒体写入使旧冻结基线失效；最终 manifest 与伴随 baseline 必须同锁生成/校验，不以旧基线覆盖新媒体。敏感索引仅限当次授权的逐会话离散 ID 与冻结 SHA，不扩展分片、密钥读取或将一次授权永久化。
+- 长任务由主会话持久 session 承接，显式设置足够 timeout、阶段 flush、计数进度和明确终态；SIGTERM、session 消失或 FileExistsError 均不证明未执行，须查 receipt/marker/schema、锁/进程及备份阶段，已提交只验不重放。生产 apply 期间冻结执行代码，文档更新不能触碰 scripts/native/templates 或生产目录。
+- outbox 仅为持久待办；原生语音/视频恢复未实现或未授权的环节不称完成。音频按身份与 BLOB SHA 对账，不能把旧 archive 全量当未关联集合，不能凭 `0:00` 判损坏；严格 JSON、fingerprint、SILK 结构及分层播放验收按详细规范执行，不放宽测试迁就错误。
+- 报告分别列明代码、合成测试、实库验证、提交、HTTP、真实 UI 状态。数据提交无需例行重启；LAN 启动/重启须当次明确授权。未确认终态只报告进行中，不把后台派发当业务完成。
 
 ## 通用离线归档与网页步骤（仅新建独立档案时）
 
@@ -46,7 +66,7 @@ python3 "$SKILL/scripts/viewer.py" serve --output "$OUTPUT" --port 8890
 
 使用随包脚本，无需 Violoop、pip 或 Homebrew。要求 macOS 11+、Python 3.9+、Apple Command Line Tools。下文 `<skill>` 是本文件所在目录。
 
-统一入口：`/usr/bin/python3 "<skill>/scripts/wechat_sync.py" <命令>`。查询返回 JSON，读取已有结果即可，无需启动微信、读取钥匙串或重新初始化。
+统一入口：`"$PYTHON" "$SKILL/scripts/wechat_sync.py" <命令>`；`SKILL` 为本技能真实绝对路径，`PYTHON` 必须是当次环境已审核绑定的绝对 runtime 路径，不自动猜测系统 Python。当前生产仍固定既有 Violoop Python/SQLite，技能迁移不改变生产 runtime，不在活跃批次中换解释器。新机器先按迁移参考重新绑定并验收。查询返回 JSON，读取已有结果即可，无需启动微信、读取钥匙串或重新初始化。
 
 | 意图 | 命令 |
 | --- | --- |
@@ -63,7 +83,7 @@ python3 "$SKILL/scripts/viewer.py" serve --output "$OUTPUT" --port 8890
 
 ## 启动与初始化
 
-先执行 `status --json`。已初始化时直接 `start`，同步与 HTTP API 一起启动；重复启动不会增加实例。默认 `http://127.0.0.1:8765`，用 `restart --port 8766` 换端口。命令行查询在服务停止后仍可用。
+此节为原采集/API 生命周期，不是正式网页发布入口；fast active 时先验证 receipt/marker/guard，不能用 legacy start 绕过保护。先执行 `status --json`。在当次采集授权与 guard 允许下，已初始化时才 `start`，采集与本机 HTTP API 一起启动；重复启动不会增加实例。默认 `http://127.0.0.1:8765`，用 `restart --port 8766` 换端口。命令行查询在服务停止后仍可用。
 
 首次使用，在 Terminal 中打开 `scripts/开始持续同步.command`：用户选择本人账号，等待“捕获已就绪”后，在临时微信中扫码登录一次，按 macOS 提示授权开发者工具。解密材料存入登录钥匙串。不要索取密码或密钥，不需要退出账号再重登。成功后独立启动窗口自动关闭；错误保留提示。重启电脑后再次开始即可，无需重新初始化。
 
@@ -71,6 +91,6 @@ python3 "$SKILL/scripts/viewer.py" serve --output "$OUTPUT" --port 8890
 
 ## 数据与排错
 
-数据位于 `~/Library/Application Support/WeChat-Export/`，默认约每 3 秒检查一次。仅包含这台 Mac 已落盘的消息；不含图片、语音、视频附件。查询范围之外的聊天、HTTP token、数据库密钥不写入日志或回复，不上传结果。
+当前迁移账号的采集 DB 在 `/Volumes/Data/wechat-sync/collector/`；持久 config.output 已切换，查询与 worker 均依赖同一路径。`~/Library/Application Support/WeChat-Export/` 保留小型配置/状态/锁、凭据与旧回退副本。Data 未挂载、路径缺失/符号链接/跨设备、固定 runtime 不可用时必须停止，不创建假挂载路径、不回退内盘。工作日志使用 `collector/work/`；默认约每 3 秒检查一次。仅包含这台 Mac 已落盘的消息；不含图片、语音、视频附件。查询范围之外的聊天、HTTP token、数据库密钥不写入日志或回复，不上传结果。
 
 用户需要一次性原库导出时，先停止同步，再打开 `scripts/开始导出.command`。同步异常、字段含义和来源格式见 [数据与排错](references/data.md)。

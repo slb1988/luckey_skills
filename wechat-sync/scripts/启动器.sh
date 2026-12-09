@@ -13,15 +13,10 @@ if ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
   /usr/bin/xcode-select --install
   exit 1
 fi
-python_bin=""
-for candidate in /usr/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
-  if [ -x "$candidate" ] && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
-    python_bin="$candidate"
-    break
-  fi
-done
-if [ -z "$python_bin" ]; then
-  echo "需要 Python 3.9 或以上版本。请先安装或更新 Apple Command Line Tools。"
+# The migrated collector must use the existing fixed Violoop SQLite runtime.
+python_bin="/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3"
+if [ ! -x "$python_bin" ]; then
+  echo "固定 Violoop Python 不可用；停止，不回退其他 SQLite runtime。"
   read -r -p "按回车关闭窗口……" _
   exit 1
 fi
