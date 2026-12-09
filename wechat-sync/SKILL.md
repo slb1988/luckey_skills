@@ -17,6 +17,7 @@ description: "在 macOS 上同步、搜索、查询及限定导出用户本地�
 
 - 全量消息主库：`data/all-current-messages.sqlite3`；已有关联档案：`data/chat.sqlite`；媒体：`media/`；页面资源在正式根目录。不可误用双会话库作为全量网页数据源。
 - 后续用户授权同步/更新时，采集与发布是两个步骤：核对 fast receipt/marker、已授权来源、账号及 schema；采集成功并确认停写后，已有采集来源的发布入口为正式目录 `sync_once.sh --execute --mode auto`。worker 补丁已安装不等于新采集已验收，只启动采集器也不等于网页数据已更新。来源使用绝对路径，不猜测或扩大账号范围。
+- 变更会话筛选或排查“网页里少了消息”时，先区分展示过滤、已排除的事件和身份未明的源表；三者的进度含义见[会话范围与进度](references/fast-sync-operations.md#会话范围与进度)。
 - fast active 后，原 `update.sh` / full 不是常规入口，不能绕过 guard、删 marker 或替换库。遇 `reconcile_required` 先停写诊断，仅在原因、影响与许可明确后走受审全量流程，不能自动 fallback full。保留来源缺失消息、修订与已有媒体；禁止复制新库覆盖正式主库或用旧双会话 incremental/bootstrap 覆盖成品。
 - 服务入口为正式目录 `start.sh`，端口 8876；更新提交后刷新网页即可，无需例行重启。先核对现有服务，避免重复启动。当前启动器监听 0.0.0.0、无鉴权；启动或重启前遵守下文局域网风险确认要求，历史批准不代替新授权。
 - 正式成品与通用 viewer.py 的目录结构不同：**不得直接把正式根目录传给通用 `bootstrap/incremental/media/serve --output`**。新媒体只按精确身份和已批准清单适配进正式 `data/`、`media/`，使用锁和事务，保留原件；消息同步不代表媒体恢复，不擅自读取媒体索引密钥或全量扫描。
