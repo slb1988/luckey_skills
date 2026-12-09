@@ -1,0 +1,202 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Instance-local adapter for real SyncEngine transactions; never duplicate changes.
+Production migration is owned by production_deploy; installed worker hook is a separate reviewed patch.
+The installed skill and global sqlite3/SyncEngine objects are never patched.
+"""
+import collections, hashlib, json, sqlite3, sys, uuid
+from pathlib import Path
+from production_fast_core import *
+SKILL=Path('/HOME_REBIND/.violoop/skills/wechat-sync/scripts')
+if str(SKILL) not in sys.path: sys.path.insert(0,str(SKILL))
+from sync_engine import SyncEngine
+
+def budget(d, root):
+    """Collector-only DELETE budget; publishers retain core.budget unchanged.
+
+    Reserve a complete original DB rollback journal, existing scratch allowance,
+    and two ledger segments (rotation + append). All remaining available bytes
+    buy DB pages AND an equal extra journal allowance. No fixed growth ceiling.
+    temp_store=MEMORY and cache_spill=OFF are enforced by TransactionStore.
+    Other processes may consume space after this snapshot: SQLite rollback and
+    receipt reconciliation remain mandatory; this is not disk preallocation.
+    """
+    page = d.execute('PRAGMA page_size').fetchone()[0]
+    pages = d.execute('PRAGMA page_count').fetchone()[0]
+    free = shutil.disk_usage(root).free
+    journal = pages * (page + 8) + 131072
+    scratch = 1024**2
+    ledger = 2 * Ledger.LIMIT
+    available = free - RESERVE - journal - scratch - ledger
+    growth_pages = max(0, available // (2 * (page + 8)))
+    # SQLite's documented format page-number limit, not a workload cap.
+    max_pages = min(4294967294, pages + growth_pages)
+    growth = max(0, max_pages - pages) * page
+    mode = d.execute('PRAGMA journal_mode').fetchone()[0]
+    return dict(free_bytes=free, reserve_bytes=RESERVE, db_bytes=pages*page,
+                journal_cap_bytes=journal, scratch_bytes=scratch,
+                ledger_headroom_bytes=ledger, growth_cap_bytes=growth,
+                max_pages=max_pages, journal_mode=mode,
+                permitted=(available >= 2*(page+8) and mode == 'delete'),
+                model='collector dynamic: full journal + scratch + ledger + reserve; remaining / DB-and-journal pages')
+
+DDL='CREATE TABLE production_witness(id INTEGER PRIMARY KEY CHECK(id=1),lineage TEXT NOT NULL,epoch INTEGER NOT NULL,revision INTEGER NOT NULL,receipt TEXT)'
+
+def token(d):
+    r=d.execute('SELECT receipt FROM production_witness WHERE id=1').fetchone()
+    require(r is not None,'missing witness'); return strict(r[0]) if r[0] else None
+
+def install(d,ledger,production=False):
+    """Explicit lifecycle migration; no changes backfill."""
+    databases=d.execute('PRAGMA database_list').fetchall()
+    main=next(Path(r[2]) for r in databases if r[1]=='main')
+    if production:
+        from production_deploy import SOURCE, LEDGERS
+        environment();require(main==SOURCE and ledger.path==LEDGERS/'collector.ledger','unreviewed production migration path')
+        root=ROOT
+    else:
+        root=isolated(main.parent)
+        require(ledger.path==root/'collector.ledger','unreviewed ledger location')
+    path_ok(main)
+    require(not d.in_transaction,'migration in transaction')
+    lineage=uuid.uuid4().hex
+    ledger.create(lineage)
+    try:
+        d.execute('BEGIN IMMEDIATE'); d.execute(DDL)
+        d.execute('INSERT INTO production_witness VALUES(1,?,0,0,NULL)',(lineage,))
+        for table in ('messages','changes','contacts','sources','checkpoints'):
+            for op in ('INSERT','UPDATE','DELETE'):
+                deny=(table=='changes' and op!='INSERT') or (table=='messages' and op=='DELETE')
+                condition='1' if deny else 'production_managed()!=1'
+                d.execute(f"CREATE TRIGGER production_gate_{table}_{op} BEFORE {op} ON {table} WHEN {condition} BEGIN SELECT RAISE(ABORT,'unmanaged/unsupported writer'); END")
+                if not deny:
+                    epoch=',epoch=epoch+1' if table=='sources' else ''
+                    d.execute(f'CREATE TRIGGER production_rev_{table}_{op} AFTER {op} ON {table} BEGIN UPDATE production_witness SET revision=revision+1{epoch} WHERE id=1; END')
+        d.execute("CREATE TRIGGER production_changes_append BEFORE INSERT ON changes WHEN EXISTS(SELECT 1 FROM changes WHERE sequence=NEW.sequence) BEGIN SELECT RAISE(ABORT,'event sequence reuse'); END")
+        d.execute('CREATE INDEX production_source_identity ON messages(conversation,server_id)')
+        high=d.execute('SELECT coalesce(max(sequence),0) FROM changes').fetchone()[0]
+        head=d.execute('SELECT * FROM changes WHERE sequence=?',(high,)).fetchone()
+        p=ledger.append('PREPARE',serial=1,nonce=uuid.uuid4().hex,prior=None)
+        initial=dict(lineage=lineage,epoch=0,revision=0,serial=1,nonce=p['nonce'],high=high,anchor=digest(tuple(head)) if head else None)
+        d.execute('UPDATE production_witness SET receipt=? WHERE id=1',(encode(initial),))
+        d.commit();ledger.append('COMMIT',serial=1,nonce=p['nonce'],token=initial)
+        pin=ledger.path.with_suffix('.schema.json')
+        with pin.open('x') as f:
+            os.chmod(pin,0o600); f.write(encode({'schema':digest(schema(d)), 'engine':hashlib.sha256((SKILL/'sync_engine.py').read_bytes()).hexdigest()})); f.flush(); os.fsync(f.fileno())
+        fsync_dir(pin.parent)
+    except BaseException:
+        d.rollback(); raise  # Orphan genesis requires explicit migration review, never auto-init.
+
+class TransactionStore:
+    def __init__(self,d,path,ledger,fault=None):
+        self.db=d; self.path=Path(path); self.ledger=ledger; self.active=False; self.pending=None; self.fault=fault
+        d.create_function('production_managed',0,lambda:int(self.active))
+        d.execute('PRAGMA cache_spill=OFF'); d.execute('PRAGMA temp_store=MEMORY')
+        require(d.execute('PRAGMA journal_mode').fetchone()[0]=='delete','DELETE journal required')
+        d.execute('PRAGMA synchronous=FULL')
+        pin=strict(ledger.path.with_suffix('.schema.json').read_text())
+        self.expected=pin['schema']
+        require(self.expected==digest(schema(d)),'persisted collector schema drift')
+        require(pin['engine']==hashlib.sha256((SKILL/'sync_engine.py').read_bytes()).hexdigest(),'installed engine code drift')
+        d.execute('CREATE TEMP TABLE production_audit(kind TEXT,op TEXT,identity TEXT,payload TEXT)')
+        for op in ('INSERT','UPDATE'):
+            operation="'insert'" if op=='INSERT' else "CASE WHEN NEW.deleted=1 THEN 'delete' WHEN OLD.deleted=1 THEN 'restore' ELSE 'update' END"
+            d.execute(f"CREATE TEMP TRIGGER audit_message_{op} AFTER {op} ON main.messages BEGIN INSERT INTO production_audit VALUES('message',{operation},json_array(NEW.source,NEW.generation,NEW.table_name,NEW.local_id),json_object('raw',NEW.raw_json,'fingerprint',NEW.fingerprint,'content',NEW.content,'server_id',NEW.server_id,'conversation',NEW.conversation,'sender',NEW.sender,'create_time',NEW.create_time,'message_type',NEW.message_type,'decode_status',NEW.decode_status)); END")
+        d.execute("CREATE TEMP TRIGGER audit_event AFTER INSERT ON main.changes BEGIN INSERT INTO production_audit VALUES('event',NEW.operation,json_array(NEW.source,NEW.generation,NEW.table_name,NEW.local_id),NEW.payload_json); END")
+        ledger.reconcile(token(d))
+    def hit(self,phase):
+        if self.fault==phase: raise RuntimeError('injected '+phase)
+    def __enter__(self):
+        require(not self.active and not self.db.in_transaction,'nested/unmanaged transaction')
+        require(digest(schema(self.db))==self.expected,'collector schema drift')
+        self.ledger.reconcile(token(self.db)); self.pending=None; self.byte_count=0
+        b=budget(self.db,self.path.parent); require(b['permitted'],'collector transaction disk budget')
+        actual=self.db.execute('PRAGMA max_page_count='+str(b['max_pages'])).fetchone()[0]
+        require(actual==b['max_pages'],'collector max_page_count not applied')
+        require(shutil.disk_usage(self.ledger.path.parent).free >= 2*Ledger.LIMIT, 'collector ledger rotation headroom')
+        self.capacity_budget=b
+        self.db.execute('BEGIN IMMEDIATE'); self.active=True
+        self.db.execute('DELETE FROM production_audit')
+        return self
+    def execute(self,sql,params=()):
+        compact=' '.join(sql.split())
+        # Exact known statements only. Unknown statements retain trigger fence.
+        if compact=='INSERT OR REPLACE INTO sources VALUES(?,?)':
+            old=self.db.execute('SELECT * FROM sources WHERE source=?',(params[0],)).fetchone()
+            if old is not None and tuple(old)==tuple(params): return self.db.execute('SELECT 1 WHERE 0')
+            sql='INSERT INTO sources VALUES(?,?) ON CONFLICT(source) DO UPDATE SET generation=excluded.generation'
+        elif compact=='INSERT OR REPLACE INTO contacts VALUES(?,?,?,?)':
+            old=self.db.execute('SELECT * FROM contacts WHERE username=?',(params[0],)).fetchone()
+            if old is not None and tuple(old)==tuple(params): return self.db.execute('SELECT 1 WHERE 0')
+            sql='INSERT INTO contacts VALUES(?,?,?,?) ON CONFLICT(username) DO UPDATE SET display_name=excluded.display_name,nickname=excluded.nickname,remark=excluded.remark'
+        if compact=='INSERT OR IGNORE INTO checkpoints(source,generation,table_name) VALUES(?,?,?)':
+            if self.db.execute('SELECT 1 FROM checkpoints WHERE source=? AND generation=? AND table_name=?',params).fetchone():return self.db.execute('SELECT 1 WHERE 0')
+        if compact=='UPDATE checkpoints SET high_id=? WHERE source=? AND generation=? AND table_name=?':
+            old=self.db.execute('SELECT high_id FROM checkpoints WHERE source=? AND generation=? AND table_name=?',params[1:]).fetchone()
+            if old is not None and old[0]==params[0]:return self.db.execute('SELECT 1 WHERE 0')
+        if compact=='UPDATE checkpoints SET scan_id=?,next_scan=? WHERE source=? AND generation=? AND table_name=?':
+            old=self.db.execute('SELECT scan_id,next_scan FROM checkpoints WHERE source=? AND generation=? AND table_name=?',params[2:]).fetchone()
+            if old is not None and tuple(old)==tuple(params[:2]):return self.db.execute('SELECT 1 WHERE 0')
+        if compact.split()[0].upper() in ('INSERT','UPDATE','DELETE','REPLACE'):
+            require(self.active,'write outside managed transaction')
+            n=len(encode(params).encode()); self.byte_count+=n
+            require(n<=4*1024**2 and self.byte_count<=32*1024**2,'collector transaction byte bound')
+            if self.pending is None:
+                serial,lineage=self.ledger.reconcile(token(self.db))
+                self.hit('before_prepare')
+                self.pending=self.ledger.append('PREPARE',serial=serial+1,nonce=uuid.uuid4().hex,prior=token(self.db))
+                self.hit('after_prepare')
+        return self.db.execute(sql,params)
+    def validate_events(self):
+        rows=self.db.execute('SELECT * FROM production_audit').fetchall()
+        messages=collections.Counter((r[1],r[2]) for r in rows if r[0]=='message')
+        events=collections.Counter((r[1],r[2]) for r in rows if r[0]=='event')
+        require(messages==events,'message/event identity-operation mismatch')
+        mutation_rows=[r for r in rows if r[0]=='message']
+        event_rows=[r for r in rows if r[0]=='event']
+        for mutation,event in zip(mutation_rows,event_rows):
+            from production_row_contract import validate_row
+            native=strict(mutation[2])
+            current=self.db.execute('SELECT * FROM messages WHERE source=? AND generation=? AND table_name=? AND local_id=?',native).fetchone()
+            validate_row(tuple(current))
+            kind,op,key,payload=event
+            require(tuple(mutation[1:3])==(op,key),'event mutation order mismatch')
+            snapshot=strict(mutation[3]);p=strict(payload); identity=strict(key)
+            require(isinstance(p,dict) and type(p.get('local_id')) is int and p['local_id']==identity[3],'event payload identity')
+            if op!='delete':
+                require([p.get(c) for c in ('source','generation','table_name','local_id')]==identity,'event payload native identity')
+                require(isinstance(p.get('raw'),dict),'event raw missing')
+                require(p['raw']==strict(snapshot['raw']),'event raw mismatch')
+                require(hashlib.sha256(snapshot['raw'].encode()).hexdigest()==snapshot['fingerprint'],'raw fingerprint mismatch')
+                for field in ('content','server_id','conversation','sender','create_time','message_type','decode_status'):
+                    require(p.get(field)==snapshot[field],'event semantic payload mismatch')
+    def __exit__(self,typ,value,tb):
+        try:
+            if typ: self.db.rollback(); return False
+            self.validate_events()
+            if self.pending is None:
+                self.db.rollback(); return False
+            b=budget(self.db,self.path.parent); require(b['permitted'],'precommit disk budget')
+            p=self.pending
+            w=self.db.execute('SELECT lineage,epoch,revision FROM production_witness WHERE id=1').fetchone()
+            high=self.db.execute('SELECT coalesce(max(sequence),0) FROM changes').fetchone()[0]
+            row=self.db.execute('SELECT * FROM changes WHERE sequence=?',(high,)).fetchone()
+            receipt=dict(lineage=w[0],epoch=w[1],revision=w[2],serial=p['serial'],nonce=p['nonce'],high=high,anchor=digest(tuple(row)) if row else None)
+            self.db.execute('UPDATE production_witness SET receipt=? WHERE id=1',(encode(receipt),))
+            self.hit('before_sql_commit'); self.db.commit(); self.hit('after_sql_commit')
+            self.ledger.append('COMMIT',serial=p['serial'],nonce=p['nonce'],token=receipt)
+            self.hit('after_ledger_commit')
+        except BaseException:
+            self.db.rollback(); raise
+        finally: self.active=False
+    def close(self): self.db.close()
+
+class ManagedSyncEngine(SyncEngine):
+    def __init__(self,account,output,secret,*,integration_root,initialize=False,**kwargs):
+        root=isolated(integration_root); output=Path(output).absolute()
+        require(output.parent==root and (not output.exists() or path_ok(output)==output),'isolated collector path')
+        # Startup still calls installed real SyncEngine, including real schema/FTS setup.
+        # Existing managed DB startup DDL compatibility is pinned by tests and source SHA.
+        super().__init__(account,output,secret,**kwargs)
+        ledger=Ledger(root/'collector.ledger')
+        if initialize: install(self.store,ledger)
+        self.store=TransactionStore(self.store,output,ledger)

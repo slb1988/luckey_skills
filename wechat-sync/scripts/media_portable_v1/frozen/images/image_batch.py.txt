@@ -1,0 +1,129 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Exact sealed JPEG/PNG batch; unchanged lifecycle and per-message durable saga."""
+from candidate import *
+from voice_batch import Batch,SessionLedger,enqueue_one,inventory_once
+from image_contract import ROLES,inspect,metadata
+import importer,contextlib
+RECOVERY=Path('/Volumes/Data/wechat-sync/validation/image-recovery-20261209-corrected-1124')
+MANIFEST_SHA='BUSINESS_SHA_REBIND'
+INDEX=Path('/Volumes/Data/wechat-sync/validation/image-batch-prep-20261209-1132/candidate-evidence.jsonl')
+INDEX_SHA='BUSINESS_SHA_REBIND'
+
+def load_sealed():
+    raw=read_bytes(INDEX,256*1024**2);require(byte_sha(raw)==INDEX_SHA,'candidate index drift')
+    targets={packed(x['canonical']):x for x in map(strict,raw.decode().splitlines())};del raw
+    require(len(targets)==34175,'target cardinality')
+    raw=read_bytes(RECOVERY/'manifest.jsonl',256*1024**2);require(byte_sha(raw)==MANIFEST_SHA,'decode manifest drift')
+    grouped={k:{} for k in targets}
+    for line in raw.decode().splitlines():
+        e=strict(line);key=packed(e['canonical'])
+        if key not in targets or e.get('displayable') is not True:continue
+        require(e.get('format') in ('jpeg','png') and e.get('role') in ROLES and e.get('full_pillow_decode') is True and e.get('status')=='decoded_verified','unverified displayable record')
+        x=targets[key]
+        for k in ('canonical','native','native_sha','snapshot_sha'):require(e[k]==x[k],'sealed target mismatch')
+        require(e.get('original_quality_asserted') is False,'unproven original claim')
+        a=dict(source_path=str(RECOVERY/e['path']),sha256=e['sha256'],bytes=e['bytes'],format=e['format'],role=e['role'],width=e['width'],height=e['height'],destination='media/'+e['sha256']+'.'+e['format'],decode=e)
+        require(Path(a['source_path']).parent==RECOVERY/'assets' and hash_ok(a['sha256']),'sealed asset location')
+        grouped[key][(a['sha256'],a['role'])]=a
+    items=[]
+    for key,x in targets.items():
+        assets=sorted(grouped[key].values(),key=lambda a:(a['sha256'],a['role']))
+        require(1<=len(assets)<=64 and any(a['sha256']==x['sha256'] for a in assets),'missing best variant')
+        item={k:x[k] for k in ('canonical','native','native_sha','snapshot_sha')}
+        item.update(kind=3,job=sha([x['canonical'],x['snapshot_sha'],3]),conversation=x['evidence']['conversation'],server_id=x['evidence']['server_id'],account='ACCOUNT_REBIND',shard=x['native'][0],assets=assets,receipt_shas=[x['evidence']['receipt']['sha']],decode_evidence=dict(manifest_sha256=MANIFEST_SHA,index_sha256=INDEX_SHA))
+        items.append(item)
+    return items
+
+class ImageBatch(Batch):
+    def __init__(self,m,items,t=None):
+        super().__init__(m,items,t);self.metrics.update(source_sha_reads=0,image_decode_calls=0,preflight_targets=len(items));self.conflicts={};self.published={};self.preflight(items)
+    def preflight(self,items):
+        # One bounded indexed lookup per unique SHA, not a whole-table scan per target.
+        seen={};old={}
+        for x in items:
+            reason=None
+            snap=self.db.execute('SELECT * FROM messages WHERE '+WHERE,x['canonical']).fetchone()
+            if snap is not None and sha(snap)!=x['snapshot_sha']:reason='existing_snapshot_conflict'
+            preferred=self.db.execute('SELECT a.displayable,a.format FROM message_media mm JOIN media_assets a USING(sha256) WHERE '+' AND '.join('mm.'+k+'=?' for k in KEY)+' AND mm.preferred=1',x['canonical']).fetchall()
+            if len(preferred)>1 or (preferred and preferred[0] not in ((1,'jpeg'),(1,'png'),(1,'gif'),(1,'webp'))):reason='existing_preferred_not_displayable_image'
+            existing_links=set(self.db.execute('SELECT sha256,role FROM message_media WHERE '+WHERE,x['canonical']).fetchall())
+            if not preferred and all((a['sha256'],a['role']) in existing_links for a in x['assets']):reason='no_new_link_for_preferred_without_history_change'
+            for a in x['assets']:
+                h=a['sha256'];v=(a['format'],a['bytes'],a['width'],a['height'])
+                require(h not in seen or seen[h]==v,'batch same SHA metadata conflict');seen[h]=v
+                if h not in old:old[h]=self.db.execute('SELECT * FROM media_assets WHERE sha256=?',(h,)).fetchone()
+                if old[h] and old[h][2:7]!=(*v,1):reason='existing_asset_metadata_conflict'
+            if reason:self.conflicts[x['job']]=reason
+    def validate_assets(self,root,manifest,decoder=None):
+        if self.prepared is not None:
+            mh,result=self.prepared;self.prepared=None;require(mh==digest(manifest),'prepared cache mismatch');return result
+        x=self.items[manifest['job']]
+        require(manifest['assets']==x['assets'] and manifest['decode_evidence']==x['decode_evidence'],'sealed image binding')
+        out=[];meta={};cache={};total=0
+        for a in x['assets']:
+            require(a['role'] in ROLES and a['format'] in ('jpeg','png'),'image role/format')
+            e=a['decode']
+            for k in ('sha256','bytes','format','width','height','role'):require(e[k]==a[k],'decode evidence SHA binding')
+            p=path_ok(a['source_path']);require(p.is_absolute(),'absolute source')
+            if a['sha256'] not in cache:
+                if a['sha256'] in self.published:
+                    dest,signature=self.published[a['sha256']];st=path_ok(dest).stat()
+                    require((st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)==signature,'session published asset drift')
+                    b=read_bytes(dest,85*1024**2)
+                else:
+                    b=read_bytes(p,85*1024**2);self.metrics['source_sha_reads']+=1
+                    require(len(b)==a['bytes'] and byte_sha(b)==a['sha256'],'source SHA drift')
+                cache[a['sha256']]=b
+                total+=len(b);require(total<=85*1024**2,'image batch item memory budget')
+            else:b=cache[a['sha256']]
+            meta[a['sha256']]=inspect(b,a['format'],e);out.append((a,b,p))
+        return out,meta
+
+def run_locked(root,items,grant,t,m,ml,tl,batch,fault=None):
+    ml=SessionLedger(ml);tl=SessionLedger(tl)
+    @contextlib.contextmanager
+    def shared(*args,**kwargs):yield t,m,ml,tl
+    results=[]
+    for i,x in enumerate(items):
+        require(0<grant['expires']-time.time()<=86400,'batch grant expired');batch.guard()
+        if x['job'] in batch.conflicts:
+            results.append(dict(job=x['job'],state=batch.conflicts[x['job']]));continue
+        enqueue_one(t,tl,x)
+        _,row,c=job_context(t,x['job'],batch)
+        for k,v in c.items():require(x[k]==v,'exact frozen image context')
+        rec=m.execute('SELECT token FROM candidate_media_receipts WHERE job=?',(x['job'],)).fetchone()
+        baseline=strict(rec[0])['before'] if rec else scope_baseline(m,row[:4],batch)
+        manifest=dict(c,baseline=baseline,schema=1,account=x['account'],shard=x['shard'],assets=x['assets'],decode_evidence=x['decode_evidence'])
+        g=dict(purpose='staged-import',allow_mapping=True,manifest_sha=digest(manifest),expires=grant['expires'])
+        prepared=batch.validate_assets(root,manifest);batch.prepared=(digest(manifest),prepared)
+        importer.apply(root,manifest,g,session=shared,batch=batch,recover=grant.get('recover',False),fault=fault(i) if fault else None)
+        for a,blob,path in prepared[0]:
+            dest=root/m.execute('SELECT path FROM media_assets WHERE sha256=?',(a['sha256'],)).fetchone()[0]
+            st=path_ok(dest).stat();signature=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            if a['sha256'] in batch.published:require(batch.published[a['sha256']]==(dest,signature),'published asset changed')
+            else:batch.published[a['sha256']]=(dest,signature)
+        del prepared
+        results.append(dict(job=x['job'],state='mapping_committed'))
+        if (i+1)%100==0:print(encode(dict(completed=i+1,total=len(items),metrics=batch.metrics)),flush=True)
+    return dict(results=results,metrics=batch.metrics)
+
+def ensure_outboxes(t,items,batch,tl,source,collector_ledger,spool_dir=None,receipt_verified=False):
+    missing=[]
+    for x in items:
+        row=t.execute('SELECT job,identity,snapshot_sha,kind FROM production_outbox WHERE job=?',(x['job'],)).fetchone()
+        if row is None:missing.append(x)
+        else:
+            require(row==(x['job'],packed(x['canonical']),x['snapshot_sha'],x['kind']),'exact outbox mismatch')
+            _,_,c=job_context(t,x['job'],batch)
+            require(all(x[k]==v for k,v in c.items()),'existing outbox context drift')
+    if missing and not receipt_verified:
+        # Extractor requires a complete contiguous delta suffix through checkpoint.
+        # Read small receipt metadata once; traverse this suffix once for all targets.
+        require(spool_dir is not None,'explicit validation spool required for missing outboxes')
+        requested={v for x in missing for v in x['receipt_shas']}
+        receipts=[strict(r[0]) for r in t.execute('SELECT receipt FROM production_batches ORDER BY serial')]
+        deltas=[digest(r) for r in receipts if r.get('kind')=='delta']
+        require(requested and requested<=set(deltas),'requested receipt missing')
+        start=min(deltas.index(h) for h in requested)
+        inventory_once(source,t,collector_ledger,tl,missing,batch,full_receipts=deltas[start:],spool_dir=spool_dir)
+    return len(missing)

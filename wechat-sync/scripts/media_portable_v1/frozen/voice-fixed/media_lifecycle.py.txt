@@ -1,0 +1,174 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Isolated release candidate. Real production paths are ALWAYS denied.
+Global genesis is a one-time synthetic full audit; hot path verifies receipt chain.
+Rollback is forward disablement, NEVER a database/file restore.
+"""
+import contextlib, uuid
+from production_fast_core import *
+from production_rollback import save, read_json
+import production_deploy as deploy
+from importer import token, begin, finish
+from candidate import RECEIPT, budget as media_budget
+HERE=Path(__file__).parent
+CODE=('voice_batch.py','receipt_inventory.py','archive_location.py','fast_source_contract.py','production_writer_gate.py','media_lifecycle.py','media_enqueue.py','media_outbox_consumer.py','media_abort.py','importer.py','candidate.py','fast_publish.py','production_deploy.py','production_rollback.py','production_fast_core.py','production_collector_entry.py','collector_protocol.py','production_row_contract.py','generation_plan.py','generation_versions.py','generation_safety.py')
+
+def pins():
+    result={n:hashlib.sha256((HERE/n).read_bytes()).hexdigest() for n in CODE}
+    from collector_protocol import SKILL
+    for n in ('sync_engine.py','cipher_reader.py'):
+        result['installed/'+n]=hashlib.sha256((SKILL/n).read_bytes()).hexdigest()
+    return result
+def hit(fault,stage):
+    if fault==stage:raise RuntimeError('injected '+stage)
+def cp_read(t):return strict(t.execute('SELECT value FROM production_checkpoint WHERE id=1').fetchone()[0])
+def exists(d,name):return bool(d.execute('SELECT 1 FROM sqlite_master WHERE name=?',(name,)).fetchone())
+def gate(d,name):
+    for op in ('INSERT','UPDATE','DELETE'):
+        d.execute(f"CREATE TRIGGER production_gate_{name}_{op} BEFORE {op} ON {name} WHEN production_publish()!=1 BEGIN SELECT RAISE(ABORT,'fenced'); END")
+
+def global_genesis(m,root):
+    # Called only once on synthetic migration, NEVER by incremental publisher.
+    tables={}
+    for (name,) in m.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"):
+        require(name.replace('_','').isalnum(),'unsafe table')
+        h=hashlib.sha256();count=0
+        for r in m.execute('SELECT * FROM '+name+' ORDER BY rowid'):
+            h.update(encode(tuple(r)).encode());h.update(b'\n');count+=1
+        tables[name]=dict(rows=count,sha=h.hexdigest())
+    files={}
+    for p in sorted((root/'media').iterdir()):
+        path_ok(p);require(p.is_file(),'unexpected media entry')
+        h=hashlib.sha256()
+        with p.open('rb') as f:
+            for chunk in iter(lambda:f.read(1024**2),b''):h.update(chunk)
+        files[p.name]=dict(bytes=p.stat().st_size,sha=h.hexdigest())
+    return dict(tables=tables,files=files,schema=digest(schema(m)),static=hashlib.sha256((root/'inline_voice_links.js').read_bytes()).hexdigest())
+
+def checkpoint_media(t,m,receipt):
+    cp=cp_read(t);cp.update(media_schema=digest(schema(m)),target_schema=digest(schema(t)),media_token=token(m,True))
+    t.execute('UPDATE production_checkpoint SET value=? WHERE id=1',(encode(cp),))
+    receipt['checkpoint']=digest(cp)
+
+def assert_current(s,t,m,sl,tl,allow_pending=False):
+    from fast_publish import source_state,target_token
+    tl.reconcile(target_token(t));state=source_state(s,sl);cp=cp_read(t)
+    require(state==dict(cp['source'],sources=[tuple(x) for x in cp['source']['sources']]),'unpublished collector transaction')
+    require(cp['target_schema']==digest(schema(t)) and cp['media_schema']==digest(schema(m)),'schema drift')
+    if exists(m,'candidate_media_receipts'):
+        ml=Ledger(deploy.LEDGERS/'media.ledger');ml.reconcile(token(m,True))
+        if not allow_pending:require(cp.get('media_token')==token(m,True),'pending media saga; explicit recovery required')
+    return cp
+
+def read_intent_data(path):
+    path_ok(path);require(path.stat().st_size<=64*1024**2,'genesis evidence exceeds 64 MiB budget')
+    return strict(path.read_text())
+
+def save_intent(journal,root,intent):
+    # Large complete genesis stays on Data; HOME holds only a small hash pointer.
+    path=root/'runtime'/('media-intent-'+digest(intent)+'.json')
+    require(len(encode(intent).encode())<=64*1024**2,'genesis evidence exceeds 64 MiB budget')
+    if path.exists():require(read_intent_data(path)==intent,'intent evidence drift')
+    else:save(path,intent)
+    save(journal,dict(path=str(path),sha=digest(intent)))
+
+def load_intent(journal,root):
+    pointer=read_json(journal);path=Path(pointer['path'])
+    require(path.parent==root/'runtime' and path.name=='media-intent-'+pointer['sha']+'.json','intent path binding')
+    intent=read_intent_data(path)
+    require(digest(intent)==pointer['sha'],'intent evidence drift')
+    return intent
+
+def migrate(root,fault=None,recover=False):
+    root=release_root(root);require(root==deploy.ROOT,'session root mismatch')
+    journal=deploy.LEDGERS/'media-transition.json'
+    with held_locks([root/'runtime/update.lock',deploy.WORKER]):
+        s=ro(deploy.SOURCE);t=deploy.writable(deploy.TARGET);m=deploy.writable(deploy.MEDIA)
+        t.create_function('production_publish',0,lambda:1);m.create_function('production_publish',0,lambda:1)
+        ml=Ledger(deploy.LEDGERS/'media.ledger');tl=Ledger(deploy.LEDGERS/'publish.ledger')
+        try:
+            s.execute('BEGIN');t.execute('BEGIN IMMEDIATE');m.execute('BEGIN IMMEDIATE')
+            if journal.exists():
+                require(recover,'transition pending');intent=load_intent(journal,root)
+                require(intent['pins']==pins(),'code drift during transition')
+                tl.reconcile(token(t),repair=True)
+                if exists(m,'candidate_media_receipts'):ml.reconcile(token(m,True),repair=True)
+            else:
+                if exists(m,'candidate_media_receipts'):
+                    assert_current(s,t,m,Ledger(deploy.LEDGERS/'collector.ledger'),tl)
+                    require(cp_read(t)['media_release']['pins']==pins(),'code drift')
+                    return dict(state='already_migrated')
+                cp=assert_current(s,t,m,Ledger(deploy.LEDGERS/'collector.ledger'),tl)
+                intent=dict(prior=token(t),source=cp['source'],checkpoint=cp,pins=pins(),genesis=global_genesis(m,root),lineage=uuid.uuid4().hex)
+                save_intent(journal,root,intent)
+            hit(fault,'after_intent')
+            from collector_protocol import token as source_token
+            require(source_token(s)==intent['source']['token'],'source advanced during migration')
+            if not exists(m,'candidate_media_receipts'):
+                require(token(t)==intent['prior'],'target advanced during migration')
+                require(global_genesis(m,root)==intent['genesis'],'media drift since migration intent; preserve new data')
+                media_budget(m,root,0)
+                if ml.path.exists():
+                    require(ml.records()[0]['lineage']==intent['lineage'],'genesis lineage mismatch');ml.reconcile(None,repair=recover)
+                else:ml.create(intent['lineage'])
+                m.execute(RECEIPT);gate(m,'candidate_media_receipts')
+                mr=begin(m,ml,'media_genesis',True);mr['baseline']=digest(intent['genesis']);mr['pins']=digest(intent['pins'])
+                m.execute('INSERT INTO candidate_media_receipts VALUES(?,?,?)',('__genesis__',digest(intent),encode(mr)))
+                finish(m,ml,mr,'after_sql_commit' if fault=='after_media_sql' else None)
+            else:m.rollback()
+            hit(fault,'after_media')
+            cp=cp_read(t)
+            if cp.get('media_release',{}).get('genesis')!=digest(intent['genesis']):
+                require(token(t)==intent['prior'],'target advanced before migration finish')
+                from fast_publish import TABLES,transaction_begin,commit
+                for sql in TABLES:
+                    if 'production_outbox_round(' in sql or 'production_round_receipts(' in sql:
+                        name=sql.split('TABLE ')[1].split('(')[0]
+                        if not exists(t,name):t.execute(sql);gate(t,name)
+                tr=transaction_begin(t,tl,'media_migration')
+                cp['media_release']=dict(enabled=True,genesis=digest(intent['genesis']),pins=intent['pins'],migration_source=intent['source']['token'])
+                t.execute('UPDATE production_checkpoint SET value=? WHERE id=1',(encode(cp),))
+                checkpoint_media(t,m,tr);commit(t,tl,tr,'after_commit' if fault=='after_target_sql' else None)
+            else:t.rollback()
+            hit(fault,'after_target')
+            save_intent(deploy.LEDGERS/'media-genesis.json',root,intent)
+            journal.unlink();fsync_dir(journal.parent)
+            return dict(state='media_migrated',global_genesis=digest(intent['genesis']))
+        finally:s.close();t.close();m.close()
+
+@contextlib.contextmanager
+def session(root,recover=False,manifest_sha=None):
+    root=release_root(root);require(root==deploy.ROOT,'root mismatch')
+    require(type(manifest_sha) is str and len(manifest_sha)==64,'manifest binding required')
+    with deploy.session(root,media_recovery=recover) as (_,s,t,reader,sl,tl):
+        require(cp_read(t).get('media_release',{}).get('enabled') is True,'media release disabled')
+        require(cp_read(t)['media_release']['pins']==pins(),'media code drift')
+        m=deploy.writable(deploy.MEDIA);m.create_function('production_publish',0,lambda:1)
+        try:
+            m.execute('BEGIN IMMEDIATE');ml=Ledger(deploy.LEDGERS/'media.ledger')
+            if recover:ml.reconcile(token(m,True),repair=True);tl.reconcile(token(t),repair=True)
+            assert_current(s,t,m,sl,tl,allow_pending=recover)
+            saga=deploy.LEDGERS/'media-saga.json'
+            if saga.exists():require(read_json(saga)==dict(manifest_sha=manifest_sha),'different manifest recovery denied')
+            else:save(saga,dict(manifest_sha=manifest_sha))
+            yield t,m,ml,tl
+            # Importer has closed its DB handles; authenticate committed state again.
+            tt=ro(deploy.TARGET);mm=ro(deploy.MEDIA)
+            try:
+                tl.reconcile(token(tt));ml.reconcile(token(mm,True))
+                require(cp_read(tt)['media_token']==token(mm,True),'unfinished saga checkpoint')
+            finally:tt.close();mm.close()
+            saga.unlink();fsync_dir(saga.parent)
+        finally:m.close()
+
+def disable(root):
+    # Non-destructive rollback: preserve EVERY media/message row and all witness history.
+    root=release_root(root)
+    with deploy.session(root) as (_,s,t,m,sl,tl):
+        cp=assert_current(s,t,m,sl,tl)
+        require(cp['media_release']['pins']==pins(),'code drift')
+        if not cp['media_release']['enabled']:return dict(state='already_disabled')
+        from fast_publish import transaction_begin,commit
+        tr=transaction_begin(t,tl,'media_disable');cp['media_release']['enabled']=False
+        t.execute('UPDATE production_checkpoint SET value=? WHERE id=1',(encode(cp),));tr['checkpoint']=digest(cp)
+        commit(t,tl,tr,None)
+        return dict(state='media_disabled_forward',data_restored=False,files_deleted=False)

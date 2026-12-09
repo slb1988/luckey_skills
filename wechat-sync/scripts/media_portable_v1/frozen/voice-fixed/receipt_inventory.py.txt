@@ -1,0 +1,93 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Body-free round inventory WITHOUT requiring deployed round tables.
+Call only after collector stopped and final selected publish checkpoint is still current.
+Never selects payload_json/content/raw_json, never opens media/index files.
+"""
+from production_fast_core import *
+from generation_versions import packed
+KEY='source=? AND generation=? AND table_name=? AND local_id=?'
+
+def extract(s,t,receipt_shas,source_ledger,target_ledger,subtypes=None, *, spool=None, emit=None, page_size=1000):
+    from fast_publish import source_state,target_token
+    require(type(receipt_shas) is list and receipt_shas and len(set(receipt_shas))==len(receipt_shas),'explicit receipt list required')
+    target_ledger.reconcile(target_token(t));state=source_state_metadata(s,source_ledger)
+    cp=strict(t.execute('SELECT value FROM production_checkpoint WHERE id=1').fetchone()[0])
+    require(state==cp['source']['token'],'collector advanced beyond published snapshot')
+    # Receipts contain no body. Selection must be the complete contiguous suffix of delta batches.
+    batches=[strict(r[0]) for r in t.execute('SELECT receipt FROM production_batches ORDER BY serial')]
+    deltas=[r for r in batches if r['kind']=='delta']
+    selected=[r for r in deltas if digest(r) in receipt_shas]
+    require(len(selected)==len(receipt_shas) and [digest(r) for r in selected]==receipt_shas,'receipt SHA/order mismatch')
+    require(selected==deltas[-len(selected):],'later publish exists: historical precise reconstruction needs separate authorization')
+    require(selected[-1]['high']==cp['last'],'checkpoint range mismatch')
+    require(batches[-1].get('checkpoint')==digest(cp),'checkpoint not witnessed by current receipt')
+    cursor=selected[0]['high']-selected[0]['events'];low=cursor
+    require(type(low) is int and low>=0,'invalid lower boundary')
+    for r in selected:
+        require(type(r['events']) is int and r['events']>=0 and r['high']-r['events']==cursor,'noncontiguous receipt range')
+        cursor=r['high']
+    high=cursor
+    require(type(page_size) is int and 1<=page_size<=10000,'invalid bounded page size')
+    require((spool is None)==(emit is None),'spool and emitter required together')
+    if spool is None:require(high-low<=10000,'in-memory result budget exceeded; use streaming inventory')
+    pending={};cursor=low;pages=0
+    if spool is not None:
+        spool.execute('CREATE TABLE pending(identity TEXT PRIMARY KEY, seq INTEGER NOT NULL, op TEXT NOT NULL)')
+    while cursor<high:
+        rows=s.execute('SELECT sequence,operation,source,generation,table_name,local_id FROM changes WHERE sequence>? AND sequence<=? ORDER BY sequence LIMIT ?',(cursor,high,page_size)).fetchall()
+        require(rows,'missing terminal event');pages+=1
+        for seq,op,source,generation,table,local in rows:
+            require(seq==cursor+1 and op in ('insert','update','restore','delete'),'missing event/op')
+            ident=(source,generation,table,local)
+            if spool is None:pending[ident]=(seq,op)
+            else:spool.execute('INSERT INTO pending VALUES(?,?,?) ON CONFLICT(identity) DO UPDATE SET seq=excluded.seq,op=excluded.op',(packed(ident),seq,op))
+            cursor=seq
+        if spool is not None:
+            require(shutil.disk_usage(ROOT).free>=RESERVE+32*1024**2,'stream spool disk reserve')
+            spool.commit()
+    require(cursor==high,'missing terminal event')
+    results=[];unknown=[];deleted=[];counts=dict(media=0,unknown_kind49=0,deleted_identities=0)
+    def append(kind,item):
+        counts[kind]+=1
+        if emit is not None:emit(dict(category=kind,item=item))
+        else:dict(media=results,unknown_kind49=unknown,deleted_identities=deleted)[kind].append(item)
+    entries=pending.items() if spool is None else ((tuple(strict(i)),(seq,op)) for i,seq,op in spool.execute('SELECT identity,seq,op FROM pending ORDER BY identity'))
+    subtypes=subtypes or {}
+    for ident,(seq,op) in entries:
+        # All selected fields are identity/type metadata, never message text.
+        r=s.execute('SELECT server_id,conversation,sender,create_time,message_type,fingerprint,deleted FROM messages WHERE '+KEY,ident).fetchone()
+        require(r and bool(r[6])==(op=='delete'),'missing/current tombstone mismatch')
+        if r[6]:append('deleted_identities',list(ident));continue
+        typ=r[4];base=typ&0xffffffff
+        if base not in (3,34,43,49,62):continue
+        alias=t.execute('SELECT canonical_identity,canonical_sha,native_sha FROM generation_aliases_v2 WHERE native_identity=?',(packed(ident),)).fetchone()
+        require(alias is not None,'missing canonical alias')
+        canonical=strict(alias[0]);require(len(canonical)==4,'canonical identity')
+        c=t.execute('SELECT server_id,conversation,sender,create_time,message_type,fingerprint,deleted FROM messages WHERE '+KEY,canonical).fetchone()
+        require(c and tuple(c[:5])==tuple(r[:5]) and not c[6],'canonical metadata mismatch')
+        item=dict(native=list(ident),canonical=canonical,native_sha=alias[2],snapshot_sha=alias[1],server_id=str(r[0]),conversation=r[1],sender=r[2],create_time=r[3],kind=typ,fingerprint=c[5],last_sequence=seq)
+        if base==49:
+            subtype=typ>>32
+            if subtype==0:
+                evidence=subtypes.get(packed(ident))
+                if evidence:
+                    require(set(evidence)=={'subtype','native_sha','receipt_shas'} and type(evidence['subtype']) is int and evidence['native_sha']==alias[2] and evidence['receipt_shas']==receipt_shas,'subtype proof scope mismatch')
+                    subtype=evidence['subtype']
+                else:append('unknown_kind49',dict(item,status='needs_exact_subtype_metadata'));continue
+            if subtype!=6:continue
+        matches=t.execute('SELECT job,state FROM production_outbox WHERE identity=? AND snapshot_sha=? AND kind=?',(alias[0],alias[1],typ)).fetchall()
+        require(len(matches)<=1,'ambiguous outbox')
+        item.update(job=matches[0][0] if matches else None,state=matches[0][1] if matches else 'not_enqueued_by_legacy_publisher')
+        append('media',item)
+    return dict(receipt_shas=receipt_shas,range_exclusive_inclusive=[low,high],media=results,unknown_kind49=unknown,deleted_identities=deleted,complete=not counts['unknown_kind49'],counts=counts,event_count=high-low,pages=pages,page_size=page_size,streamed=emit is not None,body_read=False,index_read=False,historical_expansion=False)
+
+def source_state_metadata(s,ledger):
+    from collector_protocol import token
+    tok=token(s);ledger.reconcile(tok)
+    require(tok is not None,'source receipt missing')
+    w=s.execute('SELECT lineage,epoch,revision FROM production_witness WHERE id=1').fetchone()
+    require(tuple(w)==(tok['lineage'],tok['epoch'],tok['revision']),'source witness mismatch')
+    require(s.execute('SELECT coalesce(max(sequence),0) FROM changes').fetchone()[0]==tok['high'],'source high mismatch')
+    # No anchor recomputation here: that requires payload_json, which this tool forbids.
+    # Existing append-only gates + independent witness are the trust boundary.
+    return tok

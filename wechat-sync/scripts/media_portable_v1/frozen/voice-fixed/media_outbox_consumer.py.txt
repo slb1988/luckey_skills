@@ -1,0 +1,38 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Candidate complete session entry. NEVER enables production by a CLI flag.
+Only approved staged bytes; no native index reader/exporter is present.
+"""
+import argparse
+from production_fast_core import *
+from importer import apply
+from media_lifecycle import session,migrate,disable,deploy
+
+def reviewed_apply(root,manifest,grant,decoder=None,recover=False,fault=None):
+    release_root(root)
+    return apply(root,manifest,grant,decoder=decoder,recover=recover,fault=fault,session=session)
+
+def configure_isolated(root):
+    if Path(root)==ROOT:return release_root(root)
+    root=isolated(root)
+    deploy.ROOT=root;deploy.SOURCE=root/'source.sqlite';deploy.TARGET=root/'data/all-current-messages.sqlite3'
+    deploy.MEDIA=root/'data/chat.sqlite';deploy.WORKER=root/'worker.lock';deploy.LEDGERS=root/'home/fast-witness'
+    import fast_publish
+    fast_publish.ROOT=root
+    return root
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--root',type=Path,required=True)
+    p.add_argument('--mode',choices=['migrate','reviewed-apply','disable'],required=True)
+    p.add_argument('--manifest',type=Path);p.add_argument('--grant',type=Path);p.add_argument('--decoder',type=Path);p.add_argument('--recover',action='store_true')
+    a=p.parse_args()
+    try:
+        root=configure_isolated(a.root)
+        if a.mode=='migrate':result=migrate(root,recover=a.recover)
+        elif a.mode=='disable':result=disable(root)
+        else:
+            require(a.manifest and a.grant,'explicit manifest and grant required')
+            for path in (a.manifest,a.grant):require(path_ok(path).is_relative_to(root),'input outside isolated session')
+            result=reviewed_apply(root,strict(a.manifest.read_text()),strict(a.grant.read_text()),a.decoder,a.recover)
+        print(encode(result))
+    except (FullRequired,OSError,sqlite3.DatabaseError,ValueError) as e:
+        print(encode(dict(state='blocked',error_type=type(e).__name__)));raise SystemExit(2)

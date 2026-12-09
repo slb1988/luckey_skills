@@ -1,0 +1,32 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Synthetic producer contract, NOT an installed collector migration.
+Real deployment needs a reviewed collector-side equivalent with atomic durable
+lineage, generation/trim epochs and events. Never install this on today's source:
+its Python writer already emits changes, so adding these would duplicate events.
+"""
+DDL = [
+ 'CREATE TABLE fast_source_witness (lineage TEXT NOT NULL, epoch INTEGER NOT NULL, trim_epoch INTEGER NOT NULL, revision INTEGER NOT NULL)',
+ 'CREATE INDEX fast_source_semantic ON messages(conversation,server_id)',
+]
+TRIGGERS = {}
+for event in ('INSERT','UPDATE','DELETE'):
+    name='fast_witness_sources_'+event.lower()
+    TRIGGERS[name]=f'CREATE TRIGGER {name} AFTER {event} ON sources BEGIN UPDATE fast_source_witness SET epoch=epoch+1,revision=revision+1; END'
+    name='fast_witness_contacts_'+event.lower()
+    TRIGGERS[name]=f'CREATE TRIGGER {name} AFTER {event} ON contacts BEGIN UPDATE fast_source_witness SET revision=revision+1; END'
+for event in ('UPDATE','DELETE'):
+    name='fast_witness_changes_'+event.lower()
+    TRIGGERS[name]=f'CREATE TRIGGER {name} AFTER {event} ON changes BEGIN UPDATE fast_source_witness SET trim_epoch=trim_epoch+1,revision=revision+1; END'
+for event in ('INSERT','UPDATE','DELETE'):
+    name='fast_witness_messages_'+event.lower()
+    ref='OLD' if event=='DELETE' else 'NEW'
+    op="'delete'" if event=='DELETE' else ("CASE WHEN NEW.deleted=1 THEN 'delete' ELSE 'insert' END" if event=='INSERT' else "CASE WHEN NEW.deleted=1 THEN 'delete' WHEN OLD.deleted=1 THEN 'restore' ELSE 'update' END")
+    TRIGGERS[name]=(f'CREATE TRIGGER {name} AFTER {event} ON messages BEGIN '
+        'UPDATE fast_source_witness SET revision=revision+1; '
+        'INSERT INTO changes(observed_at,operation,source,generation,table_name,local_id,payload_json) '
+        f"VALUES(0,{op},{ref}.source,{ref}.generation,{ref}.table_name,{ref}.local_id,'{{}}'); END")
+
+def validate_contract(s):
+    actual=dict(s.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'fast_witness_%'"))
+    if actual!=TRIGGERS:
+        raise ValueError('unreviewed producer witness triggers; full review required')

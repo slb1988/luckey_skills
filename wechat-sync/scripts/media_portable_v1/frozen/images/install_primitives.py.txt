@@ -1,0 +1,131 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Code-only install/recovery, no DB access or writer startup.
+Errors are not rollback receipts. Preserve evidence and keep writers stopped.
+Recovery never replays installation: all-after completes evidence; partial restores
+validated before bytes. Unknown bytes fail closed, under both original locks.
+"""
+import argparse,hashlib,json,os
+from pathlib import Path
+import production_fast_core as core
+from production_fast_core import environment,require,held_locks,path_ok,private_open,fsync_dir,ROOT,WORKER,strict,release_manifest,release_hashes
+HERE=Path(__file__).resolve().parent
+def sha(p):return hashlib.sha256(path_ok(p).read_bytes()).hexdigest()
+def current(p):
+    require(not p.is_symlink(),'symlink refused')
+    return sha(p) if p.exists() else None
+
+def durable_file(p,data):
+    with private_open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL) as f:
+        f.write(data);f.flush();os.fsync(f.fileno())
+def sync_file(p):
+    with private_open(p,os.O_RDONLY) as f:os.fsync(f.fileno())
+def atomic_record(p,data):
+    # No-clobber atomic visibility; sync bytes BEFORE publishing the name.
+    if p.exists():
+        require(path_ok(p).read_bytes()==data,'existing record differs')
+        sync_file(p);fsync_dir(p.parent);return
+    tmp=p.with_name(p.name+'.tmp-'+os.urandom(8).hex())
+    durable_file(tmp,data);os.link(tmp,p);tmp.unlink();fsync_dir(p.parent)
+def encoded(v):return (core.encode(v)+'\n').encode()
+def check_before(m):
+    for n,h in m['before'].items():require(current(ROOT/n)==h,'production code drift: '+n)
+def states(m):
+    out={}
+    for n,h in m['files'].items():
+        actual=current(ROOT/n)
+        require(actual in (m['before'][n],h),'unknown code bytes: '+n)
+        out[n]='after' if actual==h else 'before'
+    return out
+
+def intent_for(m,approved):
+    return dict(format=1,manifest_sha=approved,root=m['root'],worker=m['worker'],before=m['before'],after=m['files'],install=m['install'])
+def backups(e,m):
+    for n in m['install']:
+        old=m['before'][n]
+        if old is None:require(not (e/n).exists(),'unexpected backup')
+        else:require(sha(e/n)==old,'backup SHA mismatch: '+n);sync_file(e/n)
+    fsync_dir(e);fsync_dir(e.parent)
+def terminal(e,approved,state):
+    atomic_record(e/'installed.json',encoded(dict(manifest_sha=approved,state=state)))
+    fsync_dir(e.parent)
+    return dict(state=state,genesis=False)
+
+def recover(e,m,approved,raw):
+    require(e.is_dir(),'no install evidence');path_ok(e)
+    st=states(m);marker=ROOT/'runtime/media-release.json'
+    if marker.exists():require(path_ok(marker).read_bytes()==raw,'unknown/partial release marker')
+    intent=e/'intent.json'
+    if not intent.exists():
+        check_before(m);require(not marker.exists(),'marker without intent')
+        return terminal(e,approved,'aborted_before_intent')
+    require(strict(path_ok(intent).read_text())==intent_for(m,approved),'intent mismatch')
+    backups(e,m);sync_file(intent);fsync_dir(e);fsync_dir(e.parent)
+    if (e/'installed.json').exists():
+        term=strict(path_ok(e/'installed.json').read_text())
+        require(term.get('manifest_sha')==approved,'terminal approval mismatch')
+        if term.get('state')=='code_installed_migration_not_run':
+            require(all(v=='after' for v in st.values()) and marker.exists(),'installed terminal drift')
+            release_hashes(m,ROOT);sync_file(marker);fsync_dir(marker.parent)
+        else:
+            require(term.get('state') in ('rolled_back_code_only','aborted_before_intent'),'unknown terminal')
+            check_before(m);require(not marker.exists(),'rollback marker conflict')
+        return terminal(e,approved,term['state'])
+    if all(v=='after' for v in st.values()):
+        release_hashes(m,ROOT)
+        for n in m['install']:sync_file(ROOT/n)
+        fsync_dir(ROOT)
+        # Complete only marker/evidence, never replay any payload overwrite.
+        atomic_record(marker,raw)
+        return terminal(e,approved,'code_installed_migration_not_run')
+    require(not marker.exists(),'marker with partial code: manual review required')
+    for n in reversed(m['install']):
+        if st[n]!='after':continue
+        if m['before'][n] is None:
+            q=e/(n+'.removed-'+os.urandom(8).hex())
+            os.rename(ROOT/n,q);fsync_dir(ROOT);fsync_dir(e)
+        else:
+            tmp=ROOT/(n+'.restore-'+os.urandom(8).hex())
+            durable_file(tmp,(e/n).read_bytes());require(sha(tmp)==m['before'][n],'restore SHA mismatch')
+            os.replace(tmp,ROOT/n);fsync_dir(ROOT)
+    check_before(m)
+    for n in m['install']:
+        if m['before'][n] is not None:sync_file(ROOT/n)
+    fsync_dir(ROOT)
+    return terminal(e,approved,'rolled_back_code_only')
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--approved-sha',required=True)
+    g=p.add_mutually_exclusive_group();g.add_argument('--apply',action='store_true');g.add_argument('--recover',action='store_true');g.add_argument('--check-recovery',action='store_true')
+    p.add_argument('--parent-terminal-confirmed',action='store_true')
+    a=p.parse_args();environment();manifest=HERE/'release-manifest.json'
+    require(sha(manifest)==a.approved_sha,'manifest approval mismatch');raw=manifest.read_bytes()
+    m=release_manifest(raw.decode());release_hashes(m,HERE/'release');e=HERE/'install-evidence'
+    if not (a.apply or a.recover or a.check_recovery):
+        require(not e.exists(),'prior evidence: use locked check-recovery')
+        check_before(m);print(json.dumps(dict(state='code_checked_only',database_opened=False,installed=False)));return
+    require(a.parent_terminal_confirmed,'parent must confirm collector and all writers stopped')
+    home=WORKER.parent/'fast-witness'
+    require(home.resolve(strict=True)==home and home.is_dir(),'missing/redirected existing witness')
+    require(home.stat().st_uid==os.getuid() and not home.stat().st_mode&0o077,'witness permissions require separate review')
+    with held_locks([ROOT/'runtime/update.lock',WORKER]):
+        from production_rollback import check_idle
+        check_idle(home)
+        if a.check_recovery:
+            result=dict(state='checked_recovery_only',files=states(m),evidence_exists=e.exists(),marker_exists=(ROOT/'runtime/media-release.json').exists(),database_opened=False)
+        elif a.recover:result=recover(e,m,a.approved_sha,raw)
+        else:
+            require(not e.exists(),'prior install evidence; recover, never replay')
+            require(not (ROOT/'runtime/media-release.json').exists(),'existing release requires separately reviewed upgrade')
+            check_before(m);e.mkdir(mode=0o700);fsync_dir(e.parent)
+            for n in m['install']:
+                if m['before'][n] is not None:durable_file(e/n,path_ok(ROOT/n).read_bytes())
+            backups(e,m);atomic_record(e/'intent.json',encoded(intent_for(m,a.approved_sha)));fsync_dir(e.parent)
+            check_before(m)
+            for n in m['install']:
+                tmp=ROOT/(n+'.release-'+os.urandom(8).hex())
+                durable_file(tmp,path_ok(HERE/'release'/n).read_bytes());require(sha(tmp)==m['files'][n],'payload temp drift')
+                os.replace(tmp,ROOT/n);fsync_dir(ROOT)
+            release_hashes(m,ROOT);atomic_record(ROOT/'runtime/media-release.json',raw)
+            result=terminal(e,a.approved_sha,'code_installed_migration_not_run')
+    print(json.dumps(result))
+if __name__=='__main__':main()

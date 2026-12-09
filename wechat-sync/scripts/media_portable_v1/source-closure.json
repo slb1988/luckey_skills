@@ -1,0 +1,744 @@
+[
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/voice_batch.py",
+    "file": "frozen/images/voice_batch.py.txt",
+    "source_sha256": "a93806784dce6393cd6e8b542aa0847e2848a035e0b35af232d2d8511f82b2d3",
+    "archived_sha256": "5b40e387a2992882404c1baa9bd4fbce8274b7461859f329ea5a7c2e2f8a17af",
+    "source_seal_checked": true,
+    "imports_local": [
+      "candidate",
+      "fast_publish",
+      "importer",
+      "media_lifecycle",
+      "media_outbox_consumer",
+      "receipt_inventory"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/receipt_inventory.py",
+    "file": "frozen/images/receipt_inventory.py.txt",
+    "source_sha256": "dcd8ccad59e0752c48928d7453ef25037772cac4c81702842dad34a5979b890a",
+    "archived_sha256": "7deb0d7242adde975e1959aef6a14d18826866b4f8982332da28cebefa9f5f56",
+    "source_seal_checked": true,
+    "imports_local": [
+      "collector_protocol",
+      "fast_publish",
+      "generation_versions",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/production_fast_core.py",
+    "file": "frozen/images/production_fast_core.py.txt",
+    "source_sha256": "12e418bf93689317bc7f495cd454512aac6f7a39537cd9e38fc383be832a2cb4",
+    "archived_sha256": "e60e588376bb0acedfd551abba26d41edf70f41a3bc9d5f04e7f88bc7843a5be",
+    "source_seal_checked": true,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/generation_versions.py",
+    "file": "frozen/images/generation_versions.py.txt",
+    "source_sha256": "8db743d7a61126e22c0b7ee7743a2c3787c8f7fcc2c82e560c0b2b58d1908e9e",
+    "archived_sha256": "234a06a5e93f12a4f659665344ba826e8b9ecbfb38984b772a6466f0ff6c507e",
+    "source_seal_checked": true,
+    "imports_local": [
+      "generation_safety"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/generation_safety.py",
+    "file": "frozen/images/generation_safety.py.txt",
+    "source_sha256": "ce00f5ee9da1bcfcbf59fdd60c83c090b973e5ba9b546fcdd026978534437b28",
+    "archived_sha256": "ca290f9116d91d41e4a3c926f163983ff8b7e8944353c6b9a74bf1bab1c50b06",
+    "source_seal_checked": true,
+    "imports_local": [
+      "archive_location"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/archive_location.py",
+    "file": "frozen/images/archive_location.py.txt",
+    "source_sha256": "8f074d5e7c5f6ea2b87e5175bb96e0347dc6ccc6839f1e54892428ca6dedeac0",
+    "archived_sha256": "48367d213887fa8e6c69f14b092687d62fcf10e35e858bd5162af00800974ccf",
+    "source_seal_checked": true,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/fast_publish.py",
+    "file": "frozen/images/fast_publish.py.txt",
+    "source_sha256": "f3bf50fd3a985293940e5c79620db0216f7242df043cd89280b2f5bef7093248",
+    "archived_sha256": "dec7afb4739d31f75a37d4cee3a3e07b6f0b52df6f835e7627b26051f2a84887",
+    "source_seal_checked": true,
+    "imports_local": [
+      "collector_protocol",
+      "generation_plan",
+      "generation_safety",
+      "generation_versions",
+      "importer",
+      "media_lifecycle",
+      "production_deploy",
+      "production_fast_core",
+      "production_row_contract"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/production_row_contract.py",
+    "file": "frozen/images/production_row_contract.py.txt",
+    "source_sha256": "b512b6bdaf39ffd3a877c90d751c4e4a7f5af9b43b87d13a0089482732c6ed9b",
+    "archived_sha256": "21dc8a54d6f620d9c412fe33e384eb6308ff8b24bfd176b3673a79c6f1c995a8",
+    "source_seal_checked": true,
+    "imports_local": [
+      "collector_protocol",
+      "production_fast_core"
+    ],
+    "imports_external": [
+      "cipher_reader"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/collector_protocol.py",
+    "file": "frozen/images/collector_protocol.py.txt",
+    "source_sha256": "d13ac2f1dabdb57e9bd42a4eecd179e34e559a7dac946b6853fbfbec6c04f4c9",
+    "archived_sha256": "3b37b80bedfe41dfef6c0fd530c75e3da92352fd1388806d231bf776d10ba451",
+    "source_seal_checked": true,
+    "imports_local": [
+      "production_deploy",
+      "production_fast_core",
+      "production_row_contract"
+    ],
+    "imports_external": [
+      "sync_engine"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/production_deploy.py",
+    "file": "frozen/images/production_deploy.py.txt",
+    "source_sha256": "8f6804d03e6529d95e37c74c5f3ac4b91d35ba00434b507b02378fcb302effef",
+    "archived_sha256": "a2c1434c08a1464ed2295da0ff2cfbc992148cfe997ee3c1734cd828513e66cf",
+    "source_seal_checked": true,
+    "imports_local": [
+      "collector_protocol",
+      "fast_publish",
+      "generation_safety",
+      "production_fast_core",
+      "production_rollback",
+      "production_writer_gate"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/production_writer_gate.py",
+    "file": "frozen/images/production_writer_gate.py.txt",
+    "source_sha256": "a32a405c7bdb27a733f5d7f7a665069c215218895661a08c1f8a5b6ecb70c08a",
+    "archived_sha256": "4f826a8f25442426d91448256370cb2965280e200f592433d0715a139cfbd464",
+    "source_seal_checked": true,
+    "imports_local": [
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/production_rollback.py",
+    "file": "frozen/images/production_rollback.py.txt",
+    "source_sha256": "b537d8a0777ab32115cd80bcb22e789d9c483470d0cca058aad73d7524a72013",
+    "archived_sha256": "6c02e9c675704868873e1a95639c116a218bcb87b2b10aab4447b6a6d42b286b",
+    "source_seal_checked": true,
+    "imports_local": [
+      "collector_protocol",
+      "fast_publish",
+      "production_fast_core",
+      "production_writer_gate"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/media_lifecycle.py",
+    "file": "frozen/images/media_lifecycle.py.txt",
+    "source_sha256": "24d40c140759d1d202c47dcc0a37bd926294d8cde49641f493b9b64548fa0c91",
+    "archived_sha256": "cd5e76cdfad060091ca87f4cf9798daac8528663f3f5074836e9f07c82d46e24",
+    "source_seal_checked": true,
+    "imports_local": [
+      "candidate",
+      "collector_protocol",
+      "fast_publish",
+      "importer",
+      "production_deploy",
+      "production_fast_core",
+      "production_rollback"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/importer.py",
+    "file": "frozen/images/importer.py.txt",
+    "source_sha256": "cf067022e79db25a6656f85982d53e533f77f36d478103293dcbb6d58a9fae1b",
+    "archived_sha256": "e115418ffc6c34dd44dea1bd1182fe2ef333bb8a01948b1bc0d44fb1e20885ce",
+    "source_seal_checked": true,
+    "imports_local": [
+      "candidate",
+      "image_contract",
+      "media_lifecycle",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/image_contract.py",
+    "file": "frozen/images/image_contract.py.txt",
+    "source_sha256": "25171ce6d1abdc3519523b00bab61e6588dab5eb951dc0ef59fff5fbd6bdf9b4",
+    "archived_sha256": "7f8e25f254f960d1b08ae87a8ea63b09ea4fb87b5ae555dd5aa083779d04c72d",
+    "source_seal_checked": true,
+    "imports_local": [
+      "candidate"
+    ],
+    "imports_external": [
+      "PIL"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/candidate.py",
+    "file": "frozen/images/candidate.py.txt",
+    "source_sha256": "e7acd586d9a9271eac3e633a4e25f40e3f103ed1962f3c7ea2b17cdcd175fe0f",
+    "archived_sha256": "63cc0bee9bc91501ac6df940f22d43901fec6b73f686f561b1204e4be5407095",
+    "source_seal_checked": true,
+    "imports_local": [
+      "image_contract",
+      "production_fast_core",
+      "production_row_contract"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/generation_plan.py",
+    "file": "frozen/images/generation_plan.py.txt",
+    "source_sha256": "c1269abeadb627bf1c83b5333eb432bc822868b02a2969fae8f70034e843b21a",
+    "archived_sha256": "3d87162f696e434ee33fb2785bdaf929ba9c9e7f209d02d279c106aeef9b46df",
+    "source_seal_checked": true,
+    "imports_local": [
+      "generation_versions"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/media_outbox_consumer.py",
+    "file": "frozen/images/media_outbox_consumer.py.txt",
+    "source_sha256": "b98ec0ee9dcbf5a249f2e0b5870f4f4b6d89aa65d6fc25199b545fc0fb82156f",
+    "archived_sha256": "7c8bc1af06c67634dd03f9641638bb3fb6c6c769aa1fc9396681d31ec47e74bd",
+    "source_seal_checked": true,
+    "imports_local": [
+      "fast_publish",
+      "importer",
+      "media_lifecycle",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/upgrade_once.py",
+    "file": "frozen/images/upgrade_once.py.txt",
+    "source_sha256": "c54781850c6f28fd3578c9d7e9db89b19782167abfa4bb0bdb8e734c0184d00d",
+    "archived_sha256": "0084150cf10ac158ec69e3166adaf1e15cc936ece3a4cf8bffc0c8b1dc08e13f",
+    "source_seal_checked": true,
+    "imports_local": [
+      "fast_publish",
+      "importer",
+      "install_primitives",
+      "media_lifecycle",
+      "production_deploy",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/install_primitives.py",
+    "file": "frozen/images/install_primitives.py.txt",
+    "source_sha256": "e8101676c37ecb3808e950f89b6253f3254c4485677ff6ef6f8bec2d7c4170c8",
+    "archived_sha256": "17314451e06a5b810e197adda0f3f76a826396578167ca817542a150a8b126af",
+    "source_seal_checked": true,
+    "imports_local": [
+      "production_fast_core",
+      "production_rollback"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/seal_candidate.py",
+    "file": "frozen/images/seal_candidate.py.txt",
+    "source_sha256": "fbe07d5c7aa77ca71adfbcd5a4f76130ccc29946c56e732fd12dd50dda94fcf7",
+    "archived_sha256": "2b980435946933218cbdb3a99478f72dd9935d6ebfebe64e24bb798b6d5856dd",
+    "source_seal_checked": true,
+    "imports_local": [
+      "media_lifecycle",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/production_collector_entry.py",
+    "file": "frozen/images/production_collector_entry.py.txt",
+    "source_sha256": "f1e9933063b096afaf296cb1bb30ef0b1bc3b3fec179ba813c5370172c9a63b2",
+    "archived_sha256": "92ef729cd85df19c750e14316d8d90e16825989dcfd20fcaf555887890121f85",
+    "source_seal_checked": true,
+    "imports_local": [
+      "collector_protocol",
+      "production_deploy",
+      "production_fast_core",
+      "production_rollback"
+    ],
+    "imports_external": [
+      "sync_engine"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/media_enqueue.py",
+    "file": "frozen/images/media_enqueue.py.txt",
+    "source_sha256": "0559707db4c055b178010de2862a913bb05530967bb871429e7c7bd734365d1b",
+    "archived_sha256": "ce654a6ea429cdb4c650b576102ed2f53323db93ad4f2b324fb7c5d5f83d8f64",
+    "source_seal_checked": true,
+    "imports_local": [
+      "fast_publish",
+      "generation_versions",
+      "importer",
+      "media_lifecycle",
+      "production_fast_core",
+      "receipt_inventory"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/media_abort.py",
+    "file": "frozen/images/media_abort.py.txt",
+    "source_sha256": "de5a251a3f974c5576ea88d95a5e6bedfd7df4306ff154e36f1cc9613f0c974b",
+    "archived_sha256": "9c53cefdcebe8e2be4c046b4166e82563a9626954b2f51f1e9c1e7fb4001d878",
+    "source_seal_checked": true,
+    "imports_local": [
+      "importer",
+      "media_lifecycle",
+      "production_fast_core",
+      "production_rollback"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/image_batch.py",
+    "file": "frozen/images/image_batch.py.txt",
+    "source_sha256": "80d99f7261f0f04ad430590b5d9c383553ae4cd66659f2a919b4ae36e9995b06",
+    "archived_sha256": "8a3d74910715a26650125613bc54f188f069acd4688a850a62cb4762bfb4d3bb",
+    "source_seal_checked": true,
+    "imports_local": [
+      "candidate",
+      "image_contract",
+      "importer",
+      "voice_batch"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/finish_images.py",
+    "file": "frozen/images/finish_images.py.txt",
+    "source_sha256": "afc92701b3fb6e80d9d1b173904cab454e46df57f3e262565afce94d773964a0",
+    "archived_sha256": "53e3117eca3017a8e34c928e34a1a7053c4010b1f3073326d279456a83ee25e9",
+    "source_seal_checked": true,
+    "imports_local": [
+      "image_batch",
+      "media_lifecycle",
+      "production_fast_core",
+      "upgrade_once"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/fast_source_contract.py",
+    "file": "frozen/images/fast_source_contract.py.txt",
+    "source_sha256": "47e7d328fda4885c4f5a0f5aa6b8b445cd9573ba4c1d09a38e2acffae15a9933",
+    "archived_sha256": "7aa46189bc0c26ef88f2da9cf7f5de5666be403548ae1245c4acb6feb959d965",
+    "source_seal_checked": true,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "images",
+    "source": "image-publish-candidate-20261209-1140/app.js",
+    "file": "frozen/images/app.js.txt",
+    "source_sha256": "ab7921cdd2cc740cce9cfbdff11902e1f46c3ee0239438b8e911fcf36d287396",
+    "archived_sha256": "88dcb4ebe47279b82f70ebea3533b35168ad0cabc7fa1cc035dc054170d92ba0",
+    "source_seal_checked": true,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-prep",
+    "source": "voice-import-prep-20261209-0938/prepare.py",
+    "file": "frozen/voice-prep/prepare.py.txt",
+    "source_sha256": "e977482ba58169d8d4d9411717be685ccc51bb51f06126a2bd5300e31ec9cc6c",
+    "archived_sha256": "a1d9895bd36baadd7a74fc4e09e47d7225bba21efa47c489cf68e771f655d65b",
+    "source_seal_checked": false,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/receipt_inventory.py",
+    "file": "frozen/voice-fixed/receipt_inventory.py.txt",
+    "source_sha256": "dcd8ccad59e0752c48928d7453ef25037772cac4c81702842dad34a5979b890a",
+    "archived_sha256": "7deb0d7242adde975e1959aef6a14d18826866b4f8982332da28cebefa9f5f56",
+    "source_seal_checked": false,
+    "imports_local": [
+      "collector_protocol",
+      "fast_publish",
+      "generation_versions",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/production_fast_core.py",
+    "file": "frozen/voice-fixed/production_fast_core.py.txt",
+    "source_sha256": "7ef5581310e88e41811cf206840266620cc71929494362611473db673063ba2c",
+    "archived_sha256": "a5766fed497f6dae1d33936a7d7d508631dced5b5c39682493f2aaba3a62b1fb",
+    "source_seal_checked": false,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/generation_versions.py",
+    "file": "frozen/voice-fixed/generation_versions.py.txt",
+    "source_sha256": "8db743d7a61126e22c0b7ee7743a2c3787c8f7fcc2c82e560c0b2b58d1908e9e",
+    "archived_sha256": "234a06a5e93f12a4f659665344ba826e8b9ecbfb38984b772a6466f0ff6c507e",
+    "source_seal_checked": false,
+    "imports_local": [
+      "generation_safety"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/generation_safety.py",
+    "file": "frozen/voice-fixed/generation_safety.py.txt",
+    "source_sha256": "ce00f5ee9da1bcfcbf59fdd60c83c090b973e5ba9b546fcdd026978534437b28",
+    "archived_sha256": "ca290f9116d91d41e4a3c926f163983ff8b7e8944353c6b9a74bf1bab1c50b06",
+    "source_seal_checked": false,
+    "imports_local": [
+      "archive_location"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/archive_location.py",
+    "file": "frozen/voice-fixed/archive_location.py.txt",
+    "source_sha256": "8f074d5e7c5f6ea2b87e5175bb96e0347dc6ccc6839f1e54892428ca6dedeac0",
+    "archived_sha256": "48367d213887fa8e6c69f14b092687d62fcf10e35e858bd5162af00800974ccf",
+    "source_seal_checked": false,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/fast_publish.py",
+    "file": "frozen/voice-fixed/fast_publish.py.txt",
+    "source_sha256": "f3bf50fd3a985293940e5c79620db0216f7242df043cd89280b2f5bef7093248",
+    "archived_sha256": "dec7afb4739d31f75a37d4cee3a3e07b6f0b52df6f835e7627b26051f2a84887",
+    "source_seal_checked": false,
+    "imports_local": [
+      "collector_protocol",
+      "generation_plan",
+      "generation_safety",
+      "generation_versions",
+      "importer",
+      "media_lifecycle",
+      "production_deploy",
+      "production_fast_core",
+      "production_row_contract"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/production_row_contract.py",
+    "file": "frozen/voice-fixed/production_row_contract.py.txt",
+    "source_sha256": "b512b6bdaf39ffd3a877c90d751c4e4a7f5af9b43b87d13a0089482732c6ed9b",
+    "archived_sha256": "21dc8a54d6f620d9c412fe33e384eb6308ff8b24bfd176b3673a79c6f1c995a8",
+    "source_seal_checked": false,
+    "imports_local": [
+      "collector_protocol",
+      "production_fast_core"
+    ],
+    "imports_external": [
+      "cipher_reader"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/collector_protocol.py",
+    "file": "frozen/voice-fixed/collector_protocol.py.txt",
+    "source_sha256": "d13ac2f1dabdb57e9bd42a4eecd179e34e559a7dac946b6853fbfbec6c04f4c9",
+    "archived_sha256": "3b37b80bedfe41dfef6c0fd530c75e3da92352fd1388806d231bf776d10ba451",
+    "source_seal_checked": false,
+    "imports_local": [
+      "production_deploy",
+      "production_fast_core",
+      "production_row_contract"
+    ],
+    "imports_external": [
+      "sync_engine"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/production_deploy.py",
+    "file": "frozen/voice-fixed/production_deploy.py.txt",
+    "source_sha256": "8f6804d03e6529d95e37c74c5f3ac4b91d35ba00434b507b02378fcb302effef",
+    "archived_sha256": "a2c1434c08a1464ed2295da0ff2cfbc992148cfe997ee3c1734cd828513e66cf",
+    "source_seal_checked": false,
+    "imports_local": [
+      "collector_protocol",
+      "fast_publish",
+      "generation_safety",
+      "production_fast_core",
+      "production_rollback",
+      "production_writer_gate"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/production_writer_gate.py",
+    "file": "frozen/voice-fixed/production_writer_gate.py.txt",
+    "source_sha256": "a32a405c7bdb27a733f5d7f7a665069c215218895661a08c1f8a5b6ecb70c08a",
+    "archived_sha256": "4f826a8f25442426d91448256370cb2965280e200f592433d0715a139cfbd464",
+    "source_seal_checked": false,
+    "imports_local": [
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/production_rollback.py",
+    "file": "frozen/voice-fixed/production_rollback.py.txt",
+    "source_sha256": "b537d8a0777ab32115cd80bcb22e789d9c483470d0cca058aad73d7524a72013",
+    "archived_sha256": "6c02e9c675704868873e1a95639c116a218bcb87b2b10aab4447b6a6d42b286b",
+    "source_seal_checked": false,
+    "imports_local": [
+      "collector_protocol",
+      "fast_publish",
+      "production_fast_core",
+      "production_writer_gate"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/media_lifecycle.py",
+    "file": "frozen/voice-fixed/media_lifecycle.py.txt",
+    "source_sha256": "cae7d42e124f636e4144dcca605629950699c0e3550952d4785fc0b85a922ac3",
+    "archived_sha256": "69b105fd9ed997bff750d77c0a98dc7e28f72a14ca33930b5b88fa6be228aceb",
+    "source_seal_checked": false,
+    "imports_local": [
+      "candidate",
+      "collector_protocol",
+      "fast_publish",
+      "importer",
+      "production_deploy",
+      "production_fast_core",
+      "production_rollback"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/importer.py",
+    "file": "frozen/voice-fixed/importer.py.txt",
+    "source_sha256": "eb4e2c96c1b9d4722649a2d7ffde3e969cda784db0eb6482946c03d45b0e13ac",
+    "archived_sha256": "1beefc316079958159c2b5875b1c65e77e80da57438838b211c7ac3c39cbc081",
+    "source_seal_checked": false,
+    "imports_local": [
+      "candidate",
+      "media_lifecycle",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/candidate.py",
+    "file": "frozen/voice-fixed/candidate.py.txt",
+    "source_sha256": "62e5089c6a494cdda3391be95e904833a1a62db9621c5a737be463c0222e8423",
+    "archived_sha256": "8d997353d2dc5a0af58327dad42e41e66e1037cb8417fecf595440a91afb61a7",
+    "source_seal_checked": false,
+    "imports_local": [
+      "production_fast_core",
+      "production_row_contract"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/generation_plan.py",
+    "file": "frozen/voice-fixed/generation_plan.py.txt",
+    "source_sha256": "c1269abeadb627bf1c83b5333eb432bc822868b02a2969fae8f70034e843b21a",
+    "archived_sha256": "3d87162f696e434ee33fb2785bdaf929ba9c9e7f209d02d279c106aeef9b46df",
+    "source_seal_checked": false,
+    "imports_local": [
+      "generation_versions"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/voice_batch.py",
+    "file": "frozen/voice-fixed/voice_batch.py.txt",
+    "source_sha256": "a93806784dce6393cd6e8b542aa0847e2848a035e0b35af232d2d8511f82b2d3",
+    "archived_sha256": "5b40e387a2992882404c1baa9bd4fbce8274b7461859f329ea5a7c2e2f8a17af",
+    "source_seal_checked": false,
+    "imports_local": [
+      "candidate",
+      "fast_publish",
+      "importer",
+      "media_lifecycle",
+      "media_outbox_consumer",
+      "receipt_inventory"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "voice-fixed",
+    "source": "voice-inventory-fix-20261209-1020/media_outbox_consumer.py",
+    "file": "frozen/voice-fixed/media_outbox_consumer.py.txt",
+    "source_sha256": "b98ec0ee9dcbf5a249f2e0b5870f4f4b6d89aa65d6fc25199b545fc0fb82156f",
+    "archived_sha256": "7c8bc1af06c67634dd03f9641638bb3fb6c6c769aa1fc9396681d31ec47e74bd",
+    "source_seal_checked": false,
+    "imports_local": [
+      "fast_publish",
+      "importer",
+      "media_lifecycle",
+      "production_fast_core"
+    ],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "video",
+    "source": "video-file-ready-20261209-1106/batch_entry_v2.py",
+    "file": "frozen/video/batch_entry_v2.py.txt",
+    "source_sha256": "dcf0f2adfa981991bbcdfbe464b882bc78b023d2d6c10b697632478cf56422a0",
+    "archived_sha256": "5158f955075bdef2cbfdc338909c10428220c06f27664d096e8d1f7503e5d71e",
+    "source_seal_checked": false,
+    "imports_local": [
+      "source_guard_v2"
+    ],
+    "imports_external": [
+      "candidate",
+      "importer",
+      "media_lifecycle",
+      "voice_batch"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "video",
+    "source": "video-file-ready-20261209-1106/source_guard_v2.py",
+    "file": "frozen/video/source_guard_v2.py.txt",
+    "source_sha256": "fe8c4ecd5f8b24a5958df155adfc038c1e1929b4731ed46df8218b0faf6953cf",
+    "archived_sha256": "290a1e1c3110648ff3fe7cf83d746581b4ae9232a623706f5b208bba8454eb3a",
+    "source_seal_checked": false,
+    "imports_local": [],
+    "imports_external": [
+      "candidate"
+    ],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  },
+  {
+    "group": "http",
+    "source": "video-file-http-prep-20261209-1208/verify_http_v3.py",
+    "file": "frozen/http/verify_http_v3.py.txt",
+    "source_sha256": "7bdc5ebe481ac804965d6e46545f26ad65c3811047d82b16604da806906ab3e7",
+    "archived_sha256": "d6dd397773a7dd25057754e769338d75beb3e0688d6c911b760f5a6bf6617dab",
+    "source_seal_checked": false,
+    "imports_local": [],
+    "imports_external": [],
+    "transform": "binding/business-SHA redaction + non-executable reference header"
+  }
+]

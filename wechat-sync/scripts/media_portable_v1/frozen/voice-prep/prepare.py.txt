@@ -1,0 +1,56 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Read sealed export only. No production DB/media access, writes only beside this tool."""
+import json, hashlib, pathlib, os
+BASE=pathlib.Path('/Volumes/Data/wechat-sync/validation/voice-export-20261209-0818')
+OUT=pathlib.Path(__file__).resolve().parent
+EXPECTED='BUSINESS_SHA_REBIND'
+COLS='source generation table_name local_id server_id conversation sender create_time message_type content decode_status raw_json fingerprint deleted first_seen updated_at'.split()
+def packed(v):return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+def sha(v):return hashlib.sha256(v).hexdigest()
+def file_sha(p):
+ h=hashlib.sha256()
+ with p.open('rb') as f:
+  for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+ return h.hexdigest()
+def emit(name,obj):
+ with (OUT/name).open('x') as f:os.chmod(OUT/name,0o600);f.write(packed(obj)+'\n')
+def main():
+ assert os.path.ismount('/Volumes/Data')
+ assert file_sha(BASE/'export-manifest.jsonl')==EXPECTED
+ seal=json.loads((BASE/'seal.json').read_text());result=(BASE/'sealed-result.json').read_bytes()
+ assert sha(result)==seal['result_sha256'] and seal['status']=='complete' and seal['manifest_sha256']==EXPECTED
+ scope=json.loads((BASE/'scope.json').read_text())
+ assert file_sha(BASE/'scope.json')==seal['scope_sha256']
+ success=[];excluded=[];seen=set();destinations={};errors=[]
+ for line in (BASE/'export-manifest.jsonl').open():
+  r=json.loads(line);b=r['binding'];job=b['job']
+  assert job not in seen;seen.add(job)
+  row=[r['canonical_snapshot'][k] for k in COLS]
+  assert sha(packed(row).encode())==b['snapshot_sha']
+  assert row[:4]==b['canonical']
+  assert sha(packed([row[:4],b['snapshot_sha'],row[8]]).encode())==job
+  if r['status']!='success':
+   excluded.append(dict(job=job,status=r['status'],source_path=r['source_path'],playable_mapping=False));continue
+  assert r['independent_repeat_pcm_equal'] is True and r['metadata_reverified'] is True
+  assets=[]
+  for prefix,fmt,role in [('source','silk','voice_original'),('wav','wav','voice_exact')]:
+   p=pathlib.Path(r[prefix+'_path']);h=r[prefix+'_sha256'];size=r[prefix+'_bytes']
+   assert p.is_relative_to(BASE/'audio') and not p.is_symlink() and p.resolve()==p
+   target='media/'+h+'.'+fmt
+   try:
+    assert p.stat().st_size==size and file_sha(p)==h,'SHA/size mismatch'
+   except Exception as e:errors.append(dict(job=job,role=role,error=type(e).__name__));continue
+   assert target not in destinations or destinations[target]==size
+   destinations[target]=size
+   assets.append(dict(source_path=str(p),sha256=h,bytes=size,format=fmt,role=role,destination=target))
+  success.append(dict(job=job,canonical=b['canonical'],snapshot_sha=b['snapshot_sha'],native=b['native'],native_sha=b['native_sha'],kind=b['kind'],receipt_shas=[b['receipt']['sha']],account=scope['account'],shard=r['target']['shard'],chat_name_id=r['target']['chat_name_id'],assets=assets,decode_evidence={k:r[k] for k in ['decoder_sha256','pcm_sha256','frames','duration_ms','sample_rate','channels','sample_width','independent_repeat_pcm_equal']},export_manifest_sha256=EXPECTED))
+ assert len(success)==6604 and len(excluded)==72 and len(seen)==6676
+ if errors:emit('input-errors.json',errors);raise SystemExit('input SHA failure; no import list issued')
+ body=''.join(packed(r)+'\n' for r in success)
+ with (OUT/'success-6604.jsonl').open('x') as f:os.chmod(OUT/'success-6604.jsonl',0o600);f.write(body)
+ emit('excluded-72.json',excluded)
+ summary=dict(status='prepared_NOT_AUTHORIZED',success=6604,excluded=72,manifest_sha256=sha(body.encode()),export_manifest_sha256=EXPECTED,unique_files=len(destinations),copy_upper_bound_bytes=sum(destinations.values()),hardlink_payload_bytes=0,production_read=False,production_write=False,decoded_again=False,all_success_input_sha_verified=True)
+ emit('summary.json',summary)
+ emit('batch-authorization-request.json',dict(purpose='exact-voice-batch-import',status='NOT_GRANTED',allow_mapping=False,manifest_sha256=summary['manifest_sha256'],export_manifest_sha256=EXPECTED,count=6604,excluded_count=72,requires_installed_genesis=True,expires=None,scope=['exact legacy receipt enqueue','content-addressed original and WAV publication','exact media mappings','media receipt/outbox/checkpoint saga'],warning='Not accepted by existing single-job grant API; batch adapter blocked pending bounded candidate changes.'))
+ print(packed(summary))
+if __name__=='__main__':main()

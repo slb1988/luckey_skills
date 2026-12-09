@@ -1,0 +1,19 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Explicit cancel only before any media commit, retaining orphan files/evidence."""
+from production_fast_core import *
+from production_rollback import read_json,save
+from media_lifecycle import deploy,cp_read
+from importer import token
+
+def abort_uncommitted(root,manifest_sha):
+    root=release_root(root)
+    with deploy.session(root,media_recovery=True) as (_,s,t,m,sl,tl):
+        path=deploy.LEDGERS/'media-saga.json'
+        require(path.is_file(),'no pending saga')
+        require(read_json(path)==dict(manifest_sha=manifest_sha),'abort manifest mismatch')
+        tl.reconcile(token(t),repair=True);Ledger(deploy.LEDGERS/'media.ledger').reconcile(token(m,True),repair=True)
+        require(cp_read(t)['media_token']==token(m,True),'media already committed: finish exact saga instead')
+        require(not m.execute('SELECT 1 FROM candidate_media_receipts WHERE manifest_sha=?',(manifest_sha,)).fetchone(),'committed manifest cannot cancel')
+        save(deploy.LEDGERS/('media-aborted-'+manifest_sha+'.json'),dict(manifest_sha=manifest_sha,files_retained=True))
+        path.unlink();fsync_dir(path.parent)
+        return dict(state='uncommitted_saga_cancelled',files_deleted=False)

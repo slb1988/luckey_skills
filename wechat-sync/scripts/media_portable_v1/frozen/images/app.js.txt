@@ -1,0 +1,372 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+'use strict';
+// Voice links arrive bound to each /api/messages page; no static index.
+const $=id=>document.getElementById(id);
+let conversations=[],current=null,cursor=null,term='',revision=0,loading=false,timer;
+let hasOlder=false, loadError=false, messageRequest=null, scrollAnchor=null;
+function invalidateMessages(){revision++;messageRequest?.abort();messageRequest=null;loading=false;hasOlder=false;loadError=false;scrollAnchor=null;}
+function historyState(state,text){const n=$('history-status');n.dataset.state=state;n.textContent=text;$('history-retry').hidden=state!=='error';}
+function captureAnchor(){const edge=$('timeline').getBoundingClientRect().top;const node=Array.from($('messages').children).find(n=>n.getBoundingClientRect().bottom>edge);return node?{node,offset:node.getBoundingClientRect().top-edge}:null;}
+function restoreAnchor(){if(scrollAnchor?.node.isConnected){const t=$('timeline');t.scrollTop+=scrollAnchor.node.getBoundingClientRect().top-t.getBoundingClientRect().top-scrollAnchor.offset;}}
+const date=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'});
+const fullDate=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;}
+async function api(path,signal){const r=await fetch(path,{credentials:'same-origin',signal});if(!r.ok)throw Error('本机服务返回 '+r.status);return r.json();}
+function list(){const parent=$('conversations');parent.replaceChildren();for(const c of conversations){const b=el('button','conversation'+(current?.id===c.id?' active':''));b.setAttribute('role','listitem');b.setAttribute('aria-pressed',current?.id===c.id?'true':'false');b.append(el('span','avatar',c.display_name[0]));const info=el('div','conversation-info'),line=el('div','conversation-title');line.append(el('strong','',c.display_name),el('time','',date.format(c.last_time*1000)));info.append(line,el('p','',`${c.message_count.toLocaleString()} 条本机消息`));b.append(info);b.onclick=()=>switchTo(c);parent.append(b);}}
+async function switchTo(c){resetProblemScan();closeVoiceArchive();InlineVoice.stopAll();clearTimeout(timer);current=c;updateProblemButton();cursor=null;term='';$('message-search').value='';invalidateMessages();list();$('title').textContent=c.display_name;$('conversation-id').textContent=c.id;$('subtitle').textContent=`${c.message_count.toLocaleString()} 条消息 · ${date.format(c.first_time*1000)} 至 ${date.format(c.last_time*1000)}`;$('messages').replaceChildren();await load(true);}
+function mediaUrl(a){return '/media/'+a.sha256;}
+function image(a){const button=el('button','image-button'),img=el('img');img.src=mediaUrl(a);img.alt='聊天图片';img.loading='lazy';img.width=Math.min(a.width||250,280);img.height=Math.round(img.width*(a.height||250)/(a.width||250));img.onerror=()=>{button.replaceWith(el('div','missing','图片无法显示 · 文件已保留'));};button.append(img);button.onclick=()=>{$('large-image').src=mediaUrl(a);$('image-caption').textContent=`${a.width} × ${a.height} 像素 · ${Math.round(a.size/1024)} KB${a.role==='thumbnail'?' · 仅有缩略图':''}`;$('lightbox').showModal();};return button;}
+// Parse only system-message envelopes. XML stays inert; never insert parsed nodes/HTML.
+function systemNotification(m){
+  if(![10000,10002].includes(Number(m.presentation?.kind)))return null;
+  let xml=String(m.content??m.presentation?.text??'').trim();
+  for(const prefix of [m.conversation,m.sender]){
+    if(prefix&&xml.startsWith(prefix+':\n')){xml=xml.slice(prefix.length+2).trim();break;}
+    if(prefix&&xml.startsWith(prefix+':\r\n')){xml=xml.slice(prefix.length+3).trim();break;}
+  }
+  if(!/^(?:<\?xml\s[^?]*\?>\s*)?<sysmsg(?:\s|>)/.test(xml))return null;
+  const unavailable={text:'系统通知（暂不支持安全解析此内容）',status:'unsupported'};
+  if(xml.length>131072||/<!DOCTYPE|<!ENTITY/i.test(xml))return unavailable;
+  try{
+    const doc=new DOMParser().parseFromString(xml,'application/xml');
+    if(doc.getElementsByTagName('parsererror').length||doc.documentElement?.tagName!=='sysmsg'||doc.getElementsByTagName('*').length>4000)return unavailable;
+    const root=doc.documentElement;
+    if(root.getAttribute('type')!=='sysmsgtemplate')return unavailable;
+    const children=(node,tag)=>Array.from(node.children).filter(n=>n.tagName===tag);
+    const one=(node,tag)=>{const found=children(node,tag);return found.length===1?found[0]:null;};
+    const text=node=>node&&!node.children.length?node.textContent:null;
+    const wrapper=one(root,'sysmsgtemplate');
+    const content=wrapper&&one(wrapper,'content_template');
+    if(!content)return unavailable;
+    const plain=text(one(content,'plain'));
+    const fallback=()=>plain?.trim()?{text:plain,status:'plain'}:unavailable;
+    const template=text(one(content,'template'));
+    if(!template?.trim())return fallback();
+    const values=new Map();
+    const links=one(content,'link_list');
+    if(links)for(const link of children(links,'link')){
+      const name=link.getAttribute('name');
+      if(!name||values.has(name)||link.getAttribute('type')!=='link_profile')return fallback();
+      const list=one(link,'memberlist');
+      if(!list)return fallback();
+      const members=children(list,'member');
+      const names=members.map(member=>text(one(member,'nickname'))||text(one(member,'username')));
+      const separator=text(one(link,'separator'));
+      if(!members.length||names.some(n=>!n)||names.length>1&&separator===null)return fallback();
+      values.set(name,names.join(separator??''));
+    }
+    let complete=true, budget=131072-template.length;
+    const result=template.replace(/\$([^$]+)\$/g,(match,name)=>{
+      if(!values.has(name)){complete=false;return '';}
+      const value=values.get(name);budget-=value.length;
+      if(budget<0){complete=false;return '';}return value;
+    });
+    if(!complete||!result.trim()||result.length>131072)return fallback();
+    return {text:result,status:'template'};
+  }catch(error){return unavailable;}
+}
+// Display-only group text envelope removal. Keep raw content, sender labels and
+// conversation IDs intact; never infer a sender from a colon or a wxid pattern.
+function messageBodyText(m){
+  const text=m.presentation.text;
+  if(m.presentation.kind!==1||typeof text!=='string'||
+     typeof m.conversation!=='string'||!m.conversation.endsWith('@chatroom')||
+     typeof m.sender!=='string'||!m.sender||m.sender===m.conversation)return text;
+  for(const newline of ['\r\n','\n']){
+    const prefix=m.sender+':'+newline;
+    if(text.startsWith(prefix))return text.slice(prefix.length);
+  }
+  return text;
+}
+function render(m){const notification=systemNotification(m);if(notification){const row=el('article','message system-notification');row.dataset.ordinal=m.ordinal;row.dataset.kind=m.presentation.kind;row.dataset.systemStatus=notification.status;row.append(el('div','system-notification-text',notification.text));return row;}const row=el('article','message '+m.direction);row.dataset.ordinal=m.ordinal;row.dataset.kind=m.presentation.kind;const own=m.direction==='self';row.append(el('span','avatar',own?'我':(m.sender_name||'未知')[0]));const body=el('div','body');body.append(el('div','sender',own?'我':m.sender_name||'发送者未识别'));const p=m.presentation;const best=m.media.find(a=>a.preferred&&a.displayable);let bubble=el('div','bubble');
+if(p.kind===34){bubble.classList.add('voice-bubble');bubble.append(InlineVoice.create(m));body.append(bubble);}
+else if(p.kind===49&&m.rich){body.append(renderRichMessage(m));}
+else if(best&&['jpeg','png','gif','webp'].includes(best.format)){bubble.classList.add('media-card');bubble.append(image(best));body.append(bubble);if(p.kind===43||p.kind===62){row.dataset.mediaStatus='cover-only';body.append(el('p','media-meta','仅有封面 · 未找到视频本体 · 不可播放'));}else {body.append(el('p','media-meta',`${best.role==='thumbnail'?'缩略图 · ':''}${best.width} × ${best.height} · 首选版本（不保证原图）`));const versions=el('div','image-versions');const seen=new Set();for(const a of m.media.filter(a=>a.displayable&&['jpeg','png','gif','webp'].includes(a.format))){if(seen.has(a.sha256))continue;seen.add(a.sha256);const link=el('a','',`下载${a.role==='thumbnail'?'缩略图':'已解码版本'} ${a.width} × ${a.height}`);link.href=mediaUrl(a);link.download=a.sha256+'.'+a.format;versions.append(link);}body.append(versions);}}
+else if(best&&best.format==='iso_bmff'){bubble.classList.add('media-card');const v=el('video');v.src=mediaUrl(best);v.controls=true;v.preload='none';v.setAttribute('playsinline','');bubble.append(v);body.append(bubble);row.dataset.mediaStatus='playable';const versions=el('div','video-versions');for(const a of m.media.filter(a=>a.format==='iso_bmff')){const link=el('a','',a.role==='video_compatible'?'下载兼容版本':'下载原始高清视频');link.href=mediaUrl(a);link.download=a.sha256+'.mp4';versions.append(link);}body.append(versions);}
+else if(p.kind===3||p.kind===43||p.kind===62||p.kind===47){bubble.classList.add('media-card');const unsupported=m.media.some(a=>a.format==='wxgf');bubble.append(el('div','missing',`${p.text} · ${unsupported?'已解密 wxgf，浏览器不可显示':'未找到可显示的本地附件'}`));body.append(bubble);}
+else if(p.kind===49){bubble.classList.add('file-card');bubble.append(el('strong','',p.text));const f=m.media.find(a=>['pdf','zip_container'].includes(a.format));if(f){bubble.append(el('div','media-meta',`${Math.round(f.size/1024)} KB · 本地附件`));const link=el('a','','保存附件');link.href=mediaUrl(f);link.download='attachment';bubble.append(link);}else bubble.append(el('div','media-meta','结构化解析结果缺失；保留原始展示，不代表原始卡片内容完整'));body.append(bubble);}
+else{bubble.textContent=messageBodyText(m)||'空消息';body.append(bubble);}row.append(body);return row;}
+function fragment(messages){const f=document.createDocumentFragment();let last=null;for(const m of messages){const bucket=Math.floor(m.create_time/300);if(last!==bucket){const t=el('div','date-group',fullDate.format(m.create_time*1000));t.dataset.time=m.create_time;f.append(t);last=bucket;}f.append(render(m));}return f;}
+async function load(reset=false){
+ if(!current||loading||(!reset&&!hasOlder))return;
+ const rev=revision, peer=current.id, query=term;
+ const controller=new AbortController();messageRequest=controller;loading=true;loadError=false;
+ historyState('loading','正在读取更早消息…');$('empty').hidden=true;
+ try{
+  const q=new URLSearchParams({conversation:peer,limit:'60'});
+  if(!reset&&cursor)q.set('before',cursor);if(query)q.set('q',query);
+  const data=await api('/api/messages?'+q,controller.signal);
+  if(rev!==revision)return;
+  // A broken/nonadvancing cursor must not create an endless request loop.
+  if(data.has_more&&(!data.next_cursor||(!reset&&data.next_cursor===cursor)))throw Error('分页游标未推进，请刷新会话');
+  const anchor=reset?null:captureAnchor();
+  const f=fragment(data.messages);
+  if(reset){$('messages').replaceChildren(f);$('timeline').scrollTop=$('timeline').scrollHeight;}
+  else{$('messages').prepend(f);scrollAnchor=anchor;restoreAnchor();}
+  cursor=data.next_cursor;hasOlder=!!data.has_more;
+  historyState(hasOlder?'ready':'end',hasOlder?'上滑查看更早消息':'已到最早消息');
+  $('empty').hidden=!!$('messages').children.length;
+  $('empty').textContent=query?'此会话中没有匹配的正文':'没有消息';
+  $('search-state').textContent=query?'正文搜索结果 · 分页显示':'';
+ }catch(e){if(rev===revision&&e.name!=='AbortError'){loadError=true;historyState('error','读取失败：'+e.message);}}
+ finally{if(rev===revision){loading=false;messageRequest=null;}}
+}
+let listRevision=0,listOffset=0,listBusy=false,listTimer;
+async function loadConversations(reset=true){
+ if(!reset&&listBusy)return;
+ const rev=reset?++listRevision:listRevision;listBusy=true;
+ if(reset){listOffset=0;conversations=[];list();}
+ $('conversation-more').disabled=true;
+ try{const q=new URLSearchParams({kind:$('conversation-kind').value,q:$('conversation-search').value.trim(),offset:String(listOffset),limit:'60'});
+ const data=await api('/api/conversations?'+q);if(rev!==listRevision)return;
+ conversations.push(...data.conversations);listOffset=data.next_offset;list();
+ $('conversation-total').textContent=data.counts.all;
+ $('conversation-count').textContent=`匹配 ${data.total} · 群聊 ${data.counts.group} · 联系人/其他 ${data.counts.contact}`;
+ $('conversation-more').hidden=!data.has_more;
+ if(!current&&conversations.length)await switchTo(conversations[0]);
+ }catch(e){if(rev===listRevision)$('conversation-count').textContent='读取失败：'+e.message;}
+ finally{if(rev===listRevision){listBusy=false;$('conversation-more').disabled=false;}}
+}
+const timeline=$('timeline');
+timeline.addEventListener('scroll',()=>{if(timeline.scrollTop<=64&&!loadError)load();},{passive:true});
+for(const event of ['wheel','touchstart','pointerdown','keydown'])timeline.addEventListener(event,()=>{scrollAnchor=null;},{passive:true});
+// Keep the same visible message when newly inserted images/cards settle later.
+new ResizeObserver(restoreAnchor).observe($('messages'));
+$('history-retry').onclick=()=>load(!$('messages').children.length);
+$('conversation-search').oninput=()=>{clearTimeout(listTimer);++listRevision;listTimer=setTimeout(()=>loadConversations(true),200);};
+$('conversation-kind').onchange=()=>{clearTimeout(listTimer);loadConversations(true);};
+$('conversation-more').onclick=()=>loadConversations(false);
+$('message-search').oninput=()=>{InlineVoice.stopAll();clearTimeout(timer);invalidateMessages();historyState('loading','正在搜索…');timer=setTimeout(()=>{term=$('message-search').value.trim();cursor=null;$('messages').replaceChildren();load(true);},250);};
+$('clear-search').onclick=()=>{$('message-search').value='';$('message-search').oninput();};
+$('close-image').onclick=()=>{$('lightbox').close();$('large-image').removeAttribute('src');};$('lightbox').onclick=e=>{if(e.target===$('lightbox'))$('close-image').click();};
+loadConversations(true);
+
+let voiceArchiveRequest=null;
+function closeVoiceArchive(){voiceArchiveRequest?.abort();voiceArchiveRequest=null;if($('voice-archive').open)$('voice-archive').close();}
+$('voice-archive-open').onclick=async()=>{InlineVoice.stopAll();voiceArchiveRequest?.abort();const request=new AbortController();voiceArchiveRequest=request;
+ if(!current)return;const peer=current.id;$('voice-archive-title').textContent=current.display_name+' · 会话语音档案';
+ const container=$('voice-archive-items');container.replaceChildren(el('p','','正在读取…'));$('voice-archive').showModal();
+ try{const data=await api('/api/voice-archive?'+new URLSearchParams({conversation:peer}),request.signal);if(request!==voiceArchiveRequest||current?.id!==peer)return;container.replaceChildren();
+ container.append(el('p','',`${data.items.length} 个已解码音频 · 音频归档不代表当前消息映射状态；请以聊天气泡为准。`));
+ for(const [i,a] of data.items.entries()){const item=el('section','voice-archive-item');item.append(el('p','',`档案 ${i+1} · ${(a.duration_ms/1000).toFixed(2)} 秒`));const audio=el('audio');audio.controls=true;audio.preload='none';audio.src=mediaUrl(a);const link=el('a','','下载 WAV');link.href=mediaUrl(a);link.download=a.sha256+'.wav';item.append(audio,link);container.append(item);}}
+ catch(e){if(request===voiceArchiveRequest&&e.name!=='AbortError')container.replaceChildren(el('p','','档案读取失败：'+e.message));}
+};
+$('voice-archive-close').onclick=()=>{closeVoiceArchive();for(const a of $('voice-archive-items').querySelectorAll('audio'))a.pause();};
+$('voice-archive').addEventListener('close',()=>{voiceArchiveRequest?.abort();voiceArchiveRequest=null;for(const a of $('voice-archive-items').querySelectorAll('audio'))a.pause();});
+
+// Append to app.js on serial integration. Uses existing el()/image() helpers.
+// No innerHTML, remote images, external navigation, iframe, or app execution.
+function richText(parent, label, value) {
+  if (value) parent.append(el('div', 'rich-field', label ? `${label}：${value}` : value));
+}
+function richDetails(p) {
+  const box = el('details', 'rich-details');
+  box.append(el('summary', '', '安全字段详情（本地解析）'));
+  for (const field of p.details || []) {
+    richText(box, field.path, field.value);
+  }
+  for (const [key, value] of Object.entries(p.fields || {})) richText(box, key, String(value));
+  const notices = {
+    miniapp_metadata_only_not_offline_executable:'仅展示小程序卡片元数据，不能离线运行小程序',
+    historical_payment_metadata_not_live_status:'仅为消息中的历史支付字段，不代表当前到账或红包状态',
+    semantic_title_missing:'原始字段中缺少可恢复标题，未猜测补全',
+    remote_media_not_fetched:'远程封面、视频与直播未请求',
+    details_truncated:'字段详情达到安全上限，部分未展示',
+    nested_limit:'嵌套层数达到安全上限',
+    record_count_limit:'记录数达到安全上限',
+    sender_prefix_skipped:'已识别并跳过XML前的发送者前缀',
+    xml_declaration_normalized:'已规范化导出XML声明，原始内容未改写'
+  };
+  for (const warning of p.warnings || []) richText(box, '解析说明', notices[warning] || warning);
+  // URLs are inert text. Even whitelisted HTTP(S) addresses are never auto-requested.
+  for (const link of p.remote_links || []) richText(box, `地址字段 ${link.field}`, link.url);
+  if (p.raw_diagnostics) richText(box, '原始字段结构诊断', JSON.stringify(p.raw_diagnostics));
+  if (p.status === 'partial') richText(box, '覆盖情况', '部分类型/字段未支持，以上保留安全详情，不代表内容完整');
+  if (p.status === 'unavailable') richText(box, '覆盖情况', '源内容未能在安全限制内解析，未伪造卡片正文');
+  return box;
+}
+function richReference(ref, depth) {
+  const box = el('blockquote', 'rich-reference');
+  richText(box, '引用发送者', ref.sender);
+  if (ref.parsed) box.append(richCard(ref.parsed, depth + 1));
+  else richText(box, '引用', ref.content);
+  return box;
+}
+function richRecord(record, depth) {
+  const box = el('section', 'rich-record');
+  richText(box, '记录类型', record.type);
+  richText(box, '发送者', record.sender);
+  richText(box, '时间（原始值）', record.time);
+  richText(box, '', record.title);
+  richText(box, '', record.description);
+  if (depth < 7) {
+    if (record.reference) box.append(richReference(record.reference, depth));
+    for (const child of record.nested || []) box.append(richRecord(child, depth + 1));
+  }
+  box.append(richDetails(record));
+  return box;
+}
+function richCard(p, depth = 0) {
+  const box = el('section', 'rich-card');
+  box.append(el('div', 'media-meta', `${p.label || '嵌套记录'}${p.type ? ' · 类型 ' + p.type : ''}`));
+  if (p.title) box.append(el('strong', '', p.title));
+  // Missing title is explicit; never silently discard fallback and pretend complete.
+  else richText(box, '', '原始消息未提供可恢复的语义标题');
+  richText(box, '', p.description);
+  richText(box, '来源', p.source);
+  if (p.type === '33' || p.type === '36') {
+    richText(box, '说明', '小程序卡片信息；不支持离线运行');
+    richText(box, '页面', p.fields?.miniapp_page);
+  }
+  if (p.type === '6') {
+    richText(box, '文件格式', p.fields?.file_extension);
+    richText(box, '原始字节数', p.fields?.file_bytes);
+  }
+  if (p.type === '2000' || p.type === '2001') {
+    richText(box, '金额（原始值）', p.fields?.amount_text);
+    richText(box, '备注', p.fields?.payment_memo);
+    richText(box, '状态子类型（原始值）', p.fields?.payment_subtype);
+    richText(box, '红包卡片', p.fields?.redpacket_sender_title || p.fields?.redpacket_receiver_title);
+    richText(box, '', '仅展示历史消息字段，不查询或推断当前支付状态');
+  }
+  if (p.type === '62') richText(box, '拍一拍原始模板', p.fields?.pat_template);
+  if (depth < 7) {
+    if (p.reference) box.append(richReference(p.reference, depth));
+    if (p.records?.length) {
+      const records = el('details', 'rich-records');
+      records.append(el('summary', '', `合并记录 · ${p.records.length} 项（安全解析结果）`));
+      for (const record of p.records) records.append(richRecord(record, depth + 1));
+      box.append(records);
+    }
+  }
+  box.append(richDetails(p));
+  return box;
+}
+function renderRichMessage(m) {
+  const bubble = el('div', 'bubble file-card');
+  bubble.append(richCard(m.rich));
+  // Exact existing relational media mapping only. Never infer local file paths.
+  for (const thumb of m.rich.local_thumbnails || []) {
+    const asset = m.media.find(a => a.sha256 === thumb.sha256 && a.displayable);
+    if (asset) {bubble.append(image(asset)); break;}
+  }
+  const file = m.media.find(a => ['pdf', 'zip_container'].includes(a.format));
+  if (file) {
+    const link = el('a', '', '保存已精确映射的本地附件');
+    link.href = mediaUrl(file); link.download = 'attachment'; bubble.append(link);
+  } else if (m.rich.type === '6') richText(bubble, '', '文件元数据可读；未精确映射到本地附件，不能下载原文件');
+  return bubble;
+}
+
+// Problem alerts use only the page-bound exact API mappings. No archive fallback.
+const problemIdentityFields=['source','generation','table_name','local_id','server_id','conversation','fingerprint','sender','create_time','message_type','content'];
+function realMessageKind(m){try{return Number(BigInt(m.message_type)&0xffffffffn);}catch(_){return null;}}
+function problemClassification(m){
+ const kind=realMessageKind(m),assets=Array.isArray(m.media)?m.media:[];
+ if(kind===47)return {category:'whitelist',reason:'真实 message_type 低 32 位为 47（表情）；明确白名单，不代表图片已恢复'};
+ if(kind===34){
+  const l=m.voice_link,e=l?.evidence,id=l?.message,hash=/^[a-f0-9]{64}$/;
+  const valid=id&&typeof m.server_id==='string'&&problemIdentityFields.every(f=>Object.hasOwn(m,f)&&Object.hasOwn(id,f)&&id[f]===m[f])&&hash.test(l.sha256||'')&&hash.test(l.source_sha256||'')&&hash.test(m.fingerprint||'')&&e?.method==='VoiceInfo_chat_name_id_svr_id_and_silk_sha256'&&e.conversation===m.conversation&&e.svr_id===m.server_id&&e.source_sha256===l.source_sha256&&e.wav_sha256===l.sha256&&/^[1-9][0-9]*$/.test(String(e.chat_name_id));
+  if(!valid)return {category:'voice',reason:l?'voice_link 身份/指纹/证据校验不通过；未猜配':'API 未提供当前消息的精确 voice_link；后端未提供更细失败原因'};
+  if(!assets.some(a=>a.sha256===l.sha256&&a.format==='wav'&&a.displayable&&a.role==='voice_exact'))return {category:'voice',reason:'精确 voice_link 缺少同 SHA、displayable 的 voice_exact WAV 关联'};
+  return {category:'mapped_voice',reason:'当前页精确语音身份与 WAV 关联通过；未验证实际播放'};
+ }
+ if(kind===3){
+  if(assets.some(a=>a.preferred&&a.displayable&&['jpeg','png','gif','webp'].includes(a.format)))return {category:'mapped_image',reason:'API 已精确关联可显示的首选图片；未验证文件解码或原图质量'};
+  return {category:'image',reason:!assets.length?'API 未提供当前消息的精确媒体关联；后端未提供更细失败原因':assets.some(a=>a.format==='wxgf')?'有关联 wxgf 容器，但缺少可显示的首选图片':'有关联资产，但缺少 supported format、displayable、preferred 同时成立的图片'};
+ }
+ return {category:'other',reason:'不在本报警检查范围'};
+}
+function problemDetails(m,result=problemClassification(m)){
+ const fields=['conversation','server_id','source','generation','table_name','local_id','create_time','sender','sender_name','message_type','ordinal','fingerprint','decode_status'];
+ const index={},missing_fields=[];
+ for(const k of fields){index[k]=m[k]??null;if(m[k]===null||m[k]===undefined||m[k]==='')missing_fields.push(k);}
+ let iso=null;try{if(m.create_time!==null&&m.create_time!==undefined)iso=new Date(Number(m.create_time)*1000).toISOString();}catch(_){}
+ return {schema:'wechat_problem_alert_v1',status:result.category,reason:result.reason,index,time_iso:iso,real_type:realMessageKind(m),presentation_kind:m.presentation?.kind??null,missing_fields,media:Array.isArray(m.media)?m.media:null,voice_link:m.voice_link??null,limitations:'只读 API 的关联状态；缺失字段用 null 标明，不推断缺失原因。未请求媒体文件，不验证文件播放/解码。'};
+}
+async function copyProblemInfo(details,button){
+ button.disabled=true;
+ try{if(!navigator.clipboard?.writeText)throw Error('此浏览器/HTTP 环境不支持剪贴板；请展开详情手动复制');await navigator.clipboard.writeText(JSON.stringify(details,null,2));button.textContent='已复制详细 JSON';}
+ catch(e){button.textContent='复制失败：'+e.message;}
+ finally{button.disabled=false;}
+}
+let problemScan=null,problemEpoch=0,problemVisible=100;
+function updateProblemButton(){
+ const s=problemScan?.peer===current?.id?problemScan:null,b=$('problem-alert-open');
+ const count=s?s.counts.voice+s.counts.image:0,complete=s?.state==='complete';
+ const state=!current?'unselected':count?'issues':s?.state||'unchecked';
+ b.dataset.state=state;b.disabled=!current||complete&&count===0;
+ b.textContent=!current?'问题报警':count?`问题报警 ${count}${complete?'':'+'}`:({scanning:'检查中…',complete:'无报警',stopped:'检查已停止',failed:'检查失败'}[state]||'检查问题');
+ b.title=!current?'请先选择会话':count?`${complete?'全会话检查完成':'检查未完成，数量为已发现的下限'}；点击查看${s.state==='scanning'?'或停止检查':''}`:({scanning:'点击查看进度或停止检查',complete:'已遍历本次会话全部分页，未发现报警；可使用旁边的重新检查',stopped:'检查未完成，点击查看部分结果；可重新检查',failed:'检查未完成，点击查看失败详情；可重新检查'}[state]||'尚未检查；点击开始当前会话检查');
+ b.setAttribute('aria-label',b.textContent+' · '+b.title);
+ $('problem-alert-recheck').hidden=!s;
+ $('problem-alert-recheck').disabled=!current||s?.state==='scanning';
+ $('voice-archive-open').disabled=!current;
+ $('problem-alert-rescan').disabled=!current||s?.state==='scanning';
+}
+function resetProblemScan(){problemEpoch++;if(problemScan)problemScan.controller.abort();problemScan=null;if($('problem-alert').open)$('problem-alert').close();$('problem-alert-items').replaceChildren();$('problem-alert-status').textContent='尚未扫描';delete $('problem-alert-status').dataset.state;$('problem-alert-counts').textContent='';$('problem-alert-stop').disabled=true;updateProblemButton();}
+function problemCounts(s){return `已读 ${s.read} / ${s.expected??'待确定'} 条 · 报警 ${s.counts.voice+s.counts.image}（语音 ${s.counts.voice} / 图片 ${s.counts.image}）· 已关联语音 ${s.counts.mapped_voice} / 图片 ${s.counts.mapped_image} · 表情白名单 ${s.counts.whitelist} · 其他 ${s.counts.other}`;}
+function renderProblemRows(){
+ const s=problemScan,box=$('problem-alert-items');box.replaceChildren();if(!s)return;
+ const rows=s.rows.filter(r=>r.result.category!=='whitelist'||$('problem-alert-whitelist').checked);
+ for(const {message:m,result} of rows.slice(0,problemVisible)){
+  const detail=problemDetails(m,result),item=el('section','problem-item'),head=el('h3','',result.category==='whitelist'?'表情白名单':result.category==='voice'?'语音未精确匹配':'图片未精确匹配');
+  item.append(head,el('p','problem-reason',result.reason));
+  const index=el('dl','problem-index');for(const [k,v] of Object.entries(detail.index)){index.append(el('dt','',k),el('dd','',v===null||v===''?'缺失':String(v)));}
+  index.append(el('dt','','time_iso'),el('dd','',detail.time_iso??'缺失'));item.append(index);
+  const copy=el('button','problem-copy','点击复制详细信息（JSON）');copy.onclick=()=>copyProblemInfo(detail,copy);
+  const expanded=el('details','problem-details');expanded.append(el('summary','','查看 / 手动复制结构化 JSON'),el('pre','',JSON.stringify(detail,null,2)));item.append(copy,expanded);box.append(item);
+ }
+ if(!rows.length)box.append(el('p','',s.state==='complete'?'本检查范围内未发现问题（表情白名单单独计数）':'当前暂未发现问题；扫描未完成，不代表全会话无问题'));
+ $('problem-alert-more').hidden=rows.length<=problemVisible;
+ if(rows.length>problemVisible)box.append(el('p','',`已显示 ${problemVisible} / ${rows.length} 条；扫描统计始终包含全部已检查消息`));
+}
+function updateProblemScan(s){
+ if(problemScan!==s)return;
+ $('problem-alert-counts').textContent=problemCounts(s);
+ $('problem-alert-status').dataset.state=s.state;
+ $('problem-alert-status').textContent=({scanning:'正在扫描全部分页（不受正文搜索影响）',complete:'扫描完成：已遍历本次会话全部分页',stopped:'扫描已停止：以下只是部分结果',failed:'扫描失败：以下只是部分结果'}[s.state]||s.state)+(s.error?' · '+s.error:'');
+ $('problem-alert-stop').disabled=s.state!=='scanning';updateProblemButton();renderProblemRows();
+}
+async function scanProblemConversation(){
+ if(!current)return;if(problemScan)problemScan.controller.abort();
+ const epoch=++problemEpoch,peer=current.id,s={peer,controller:new AbortController(),state:'scanning',read:0,expected:null,counts:{voice:0,image:0,mapped_voice:0,mapped_image:0,whitelist:0,other:0},rows:[]};
+ problemScan=s;problemVisible=100;$('problem-alert-title').textContent='问题报警 · '+peer;updateProblemScan(s);
+ let before=null,lastOrdinal=null;
+ try{
+  // A fresh summary prevents a stale sidebar count from silently defining completeness.
+  const summary=await api('/api/conversations?'+new URLSearchParams({q:peer,limit:'200'}),s.controller.signal);
+  if(epoch!==problemEpoch)return;const initial=summary.conversations.find(c=>c.id===peer);if(!initial)throw Error('会话摘要缺失');
+  s.expected=initial.message_count;
+  while(true){
+   const q=new URLSearchParams({conversation:peer,limit:'200'});if(before!==null)q.set('before',before);
+   const data=await api('/api/messages?'+q,s.controller.signal);if(epoch!==problemEpoch)return;
+   if(!Array.isArray(data.messages)||typeof data.has_more!=='boolean')throw Error('分页响应格式不正确');
+   const ordered=[...data.messages].reverse();
+   for(const m of ordered){
+    if(m.conversation!==peer||!Number.isSafeInteger(m.ordinal)||m.ordinal!==(lastOrdinal===null?s.expected:lastOrdinal-1))throw Error('会话或 ordinal 不连续；可能有并发更新，请重新扫描');
+    lastOrdinal=m.ordinal;s.read++;const result=problemClassification(m);s.counts[result.category]++;
+    if(['voice','image','whitelist'].includes(result.category))s.rows.push({message:m,result});
+   }
+   updateProblemScan(s);
+   if(!data.has_more)break;
+   if(!ordered.length||!data.next_cursor||String(data.next_cursor)!==String(lastOrdinal)||before!==null&&Number(data.next_cursor)>=Number(before))throw Error('分页游标未推进或与 ordinal 不符');
+   before=String(data.next_cursor);
+  }
+  if(s.read!==s.expected||(s.expected>0&&lastOrdinal!==1))throw Error('已读数量与会话总量不符，请重扫');
+  const final=await api('/api/conversations?'+new URLSearchParams({q:peer,limit:'200'}),s.controller.signal);if(epoch!==problemEpoch)return;
+  const end=final.conversations.find(c=>c.id===peer);
+  if(!end||['message_count','first_time','last_time'].some(k=>end[k]!==initial[k]))throw Error('扫描期间会话摘要变化，请重扫');
+  s.state='complete';
+ }catch(e){if(epoch!==problemEpoch)return;s.state=e.name==='AbortError'?'stopped':'failed';if(e.name!=='AbortError')s.error=e.message;}
+ finally{if(epoch===problemEpoch)updateProblemScan(s);}
+}
+$('problem-alert-open').onclick=()=>{if(!current)return;InlineVoice.stopAll();$('problem-alert').showModal();if(!problemScan)scanProblemConversation();};
+$('problem-alert-recheck').onclick=()=>{if(!current||problemScan?.state==='scanning')return;InlineVoice.stopAll();$('problem-alert').showModal();scanProblemConversation();};
+$('problem-alert-close').onclick=()=>$('problem-alert').close();
+$('problem-alert').addEventListener('close',()=>{if(problemScan?.state==='scanning')problemScan.controller.abort();});
+$('problem-alert-rescan').onclick=scanProblemConversation;
+$('problem-alert-stop').onclick=()=>problemScan?.controller.abort();
+$('problem-alert-whitelist').onchange=()=>{problemVisible=100;renderProblemRows();};
+$('problem-alert-more').onclick=()=>{problemVisible+=100;renderProblemRows();};
+updateProblemButton();

@@ -1,0 +1,31 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Strict real collector row contract; no message text in failure diagnostics."""
+import base64, hashlib, math
+from production_fast_core import strict, encode, require
+
+def validate_row(row):
+    require(len(row)==16,'message column count')
+    for i in (0,1,2,5): require(type(row[i]) is str and bool(row[i]),'message identity string')
+    for i in (3,4,7,8,13): require(type(row[i]) is int,'message integer type')
+    require(row[4]>0 and row[13] in (0,1),'message identity/tombstone')
+    for i in (6,9,10): require(row[i] is None or type(row[i]) is str,'message text type')
+    for i in (14,15): require(type(row[i]) in (int,float) and math.isfinite(row[i]),'message timestamp')
+    require(type(row[11]) is str and type(row[12]) is str,'raw/fingerprint type')
+    raw=strict(row[11]);require(type(raw) is dict,'raw object')
+    require(encode(raw)==row[11],'noncanonical producer JSON')
+    require(hashlib.sha256(row[11].encode()).hexdigest()==row[12],'raw fingerprint mismatch')
+    for key,i in (('local_id',3),('server_id',4),('create_time',7),('local_type',8)):
+        require(type(raw.get(key)) is int and raw[key]==row[i],'raw derived integer mismatch')
+    # The sender/conversation come from Name2Id, not the raw numeric IDs.
+    # Content decoding follows the installed producer, including binary representation.
+    from collector_protocol import SKILL
+    from cipher_reader import decode_content
+    value=raw.get('message_content')
+    if value in (None,''): value=raw.get('compress_content',value)
+    if isinstance(value,dict):
+        require(set(value)=={'encoding','data'} and value['encoding']=='base64' and type(value['data']) is str,'raw binary encoding')
+        try:value=base64.b64decode(value['data'],validate=True)
+        except (ValueError,TypeError):require(False,'raw base64')
+    content,status=decode_content(value)
+    require((content,status)==(row[9],row[10]),'raw derived content mismatch')
+    return raw

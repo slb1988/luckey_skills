@@ -1,0 +1,104 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Read-only planner; manifests contain hashes/identities, never message bodies."""
+from generation_versions import *
+
+def rows(d):
+ return d.execute('SELECT m.* FROM messages m JOIN sources s ON m.source=s.source AND m.generation=s.generation WHERE m.deleted=0 ORDER BY m.source,m.generation,m.table_name,m.local_id')
+def getrow(d,pk):
+ return d.execute('SELECT * FROM messages WHERE source=? AND generation=? AND table_name=? AND local_id=?',pk).fetchone()
+def valid(r):
+ if len(r)!=16 or any(r[i] is None for i in (0,1,2,3,5)) or type(r[3]) is not int or type(r[4]) is not int or r[4]<=0 or not r[5] or r[13]!=0:
+  raise ValueError('Invalid or deleted canonical message identity')
+ if any(not isinstance(r[i],str) or not r[i] for i in (0,1,2,5)): raise ValueError('Invalid identity strings')
+def index_old(d,canonical):
+ result={}
+ for r in d.execute('SELECT source,generation,table_name,local_id,server_id,conversation,deleted FROM messages'):
+  if r[1]!=canonical.get(r[0]) or r[6]!=0 or type(r[4]) is not int or r[4]<=0 or not r[5]: raise ValueError('Unsupported historical/deleted target identity')
+  key=(r[5],r[4])
+  if key in result: raise ValueError('Ambiguous target server identity')
+  result[key]=r[:4]
+ return result
+
+def decisions(target,source,canonical,old_index):
+ has_alias=target.execute("SELECT 1 FROM sqlite_master WHERE name='generation_aliases_v2'").fetchone()
+ seen=set();newpks=set()
+ for r in rows(source):
+  valid(r);key=(r[5],r[4]); native=packed(r[:4]);prior=None
+  if key in seen: raise ValueError('Ambiguous incoming server identity')
+  seen.add(key)
+  if r[0] not in canonical: raise ValueError('Unreviewed source name')
+  if has_alias:
+   prior=prior_alias(target,native)
+  pk=old_index.get(key)
+  if prior and (pk is None or json.loads(prior[1])!=list(pk)): raise ValueError('Alias remap / identity drift')
+  old=getrow(target,pk) if pk else None
+  if old:
+   valid(old)
+   if (old[0],old[2],old[3])!=(r[0],r[2],r[3]) or old[4:9]!=r[4:9]: raise ValueError('Identity/sender/time/type drift')
+   action='preserve' if old[4:11]==r[4:11] else 'revise'
+  else:
+   pk=(r[0],canonical[r[0]],r[2],r[3])
+   if pk in newpks or getrow(target,pk): raise ValueError('Canonical PK collision')
+   newpks.add(pk);action='add'
+  if prior:
+   previous=list(reconstruct(target,prior))
+   if previous[:4]!=list(r[:4]) or previous[4:9]!=list(r[4:9]): raise ValueError('Native alias identity drift')
+  yield action,r,old,pk,prior
+
+def make_plan(target,source,media,root,profile):
+ if target.execute('PRAGMA journal_mode').fetchone()[0]!='delete':raise ValueError('Protocol v1 requires target DELETE journal mode; do not change it automatically')
+ validate_schema(target,profile['target_schema'],True)
+ validate_schema(source,profile['source_schema'])
+ if schema(media)!=profile['media_schema']: raise ValueError('Media schema drift')
+ canonical=dict(target.execute('SELECT * FROM sources'))
+ if sorted(map(list,canonical.items()))!=profile['canonical_sources']: raise ValueError('Canonical source generation drift')
+ incoming=[list(r) for r in source.execute('SELECT * FROM sources ORDER BY source')]
+ if {r[0] for r in incoming}!=set(canonical): raise ValueError('Source account/shard scope drift')
+ if any(not isinstance(r[1],str) or not r[1] for r in incoming): raise ValueError('Invalid source generation')
+ old_index=index_old(target,canonical)
+ counts={'preserve':0,'revise':0,'add':0,'aliases_new':0,'aliases_changed':0,'contacts_changed':0}
+ revisions=[];h=hashlib.sha256();incoming_sha=hashlib.sha256();snapshot_bytes=added_bytes=revision_bytes=0
+ delta_bytes=identity_bytes=0
+ peers={key[0] for key in old_index}
+ for action,r,old,pk,prior in decisions(target,source,canonical,old_index):
+  counts[action]+=1;peers.add(r[5])
+  b=packed(r).encode();incoming_sha.update(len(b).to_bytes(8,'big'));incoming_sha.update(b)
+  h.update(packed([action,r[:4],pk,sha(r),sha(old) if old else None]).encode())
+  record=alias_record(r,canonical_after(action,r,old,pk))
+  delta_bytes+=len(record[3].encode());identity_bytes+=len(record[0].encode())
+  # Record payload + explicit canonical version + both PK indexes + row overhead.
+  # Exact UTF-8 inputs, including native identity index duplication; no body snapshot.
+  alias_bytes=sum(len(v.encode()) for v in record)+len(record[0].encode())+2*(len(record[1].encode())+64)+256
+  if not prior: counts['aliases_new']+=1;snapshot_bytes+=alias_bytes
+  elif prior[4]!=record[4]: counts['aliases_changed']+=1;snapshot_bytes+=alias_bytes+sum(len(v.encode()) for v in prior)+len(prior[0].encode())+320
+  if action=='add': added_bytes+=len(b)+1024
+  if action=='revise':
+   revision_bytes+=len(packed(old).encode())+len(b)+1024
+   revisions.append(dict(canonical=list(pk),native=list(r[:4]),conversation=r[5],server_id=str(r[4]),old_sha256=sha(old),new_sha256=sha(r),changed_fields=[COLS[i] for i in range(16) if old[i]!=r[i]],first_seen_preserved=True))
+ contacts_sha=hashlib.sha256()
+ for r in source.execute('SELECT * FROM contacts ORDER BY username'):
+  contacts_sha.update(packed(r).encode())
+  if not r[0]: raise ValueError('Null contact identity')
+  old=target.execute('SELECT * FROM contacts WHERE username=?',(r[0],)).fetchone()
+  if old!=r: counts['contacts_changed']+=1;revision_bytes+=len(packed(r).encode())+(len(packed(old).encode()) if old else 0)+512
+ media_result=media_check(media,root/'inline_voice_links.js',revisions)
+ target_sha=logical(target)
+ size=target.execute('PRAGMA page_count').fetchone()[0]*target.execute('PRAGMA page_size').fetchone()[0]
+ plan={'protocol':2,'policy':'canonical-version-lossless-delta-v2','profile_sha256':sha(profile),
+       'root':str(root),'source':profile['source'],'sources':incoming,'canonical_sources':profile['canonical_sources'],
+       'file_identity':{name:[path.stat().st_dev,path.stat().st_ino] for name,path in [('source',Path(profile['source'])),('target',root/'data/all-current-messages.sqlite3'),('media',root/'data/chat.sqlite')]},
+       'expected_conversations':len(peers),'expected_groups':sum(p.endswith('@chatroom') for p in peers),
+       'target_logical_sha256':target_sha,'target_schema_sha256':sha(schema(target)),
+       'source_current_sha256':incoming_sha.hexdigest(),'source_contacts_sha256':contacts_sha.hexdigest(),
+       'mapping_sha256':h.hexdigest(),'counts':counts,'before':len(old_index),'after':len(old_index)+counts['add'],
+       'revisions':revisions,'media_audit':media_result,
+       'allocation':{'target_bytes':size,'snapshot_bytes':snapshot_bytes,'added_bytes':added_bytes,'revision_bytes':revision_bytes,'page_size':target.execute('PRAGMA page_size').fetchone()[0],'delta_json_bytes':delta_bytes,'native_identity_bytes':identity_bytes}}
+ plan['manifest_sha256']=sha(plan)
+ return plan
+
+def verify_manifest(manifest):
+ value=dict(manifest); claimed=value.pop('manifest_sha256',None)
+ if claimed!=sha(value): raise ValueError('Manifest digest mismatch')
+ return claimed
+
+def budget(root,plan): return space(root,**plan['allocation'])

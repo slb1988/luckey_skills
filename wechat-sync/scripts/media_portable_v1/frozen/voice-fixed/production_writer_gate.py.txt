@@ -1,0 +1,8 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Explicit historical writer disablement; old paths retained for reviewed rollback."""
+from pathlib import Path
+from production_fast_core import ROOT, require
+MARKER=ROOT/'runtime/fast-active.json'
+def legacy_guard(root=ROOT):
+    if Path(root).absolute()==ROOT:
+        require(not MARKER.exists() and not MARKER.is_symlink(),'fast lifecycle active: historical writer disabled; maintenance reconciliation required')

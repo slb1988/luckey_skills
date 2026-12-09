@@ -1,0 +1,178 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Explicit main-session pipeline. Nothing runs on import; freeze requires writer terminal.
+freeze -> review printed package SHA -> upgrade -> batch -> accept (no restart).
+"""
+import sys,os,json,hashlib,argparse,importlib.util,time
+from pathlib import Path
+sys.dont_write_bytecode=True
+HERE=Path(__file__).absolute().parent
+ROOT=Path('/Volumes/Data/wechat-sync')
+PY=Path('/HOME_REBIND/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3')
+PRELOAD=('archive_location','generation_safety','generation_versions','generation_plan')
+def check(ok,why):
+    if not ok:raise RuntimeError(why)
+def hashfile(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+def put(p,obj):
+    data=(json.dumps(obj,ensure_ascii=False,sort_keys=True,separators=(',',':'))+'\n').encode()
+    with p.open('xb') as f:f.write(data);f.flush();os.fsync(f.fileno())
+    return hashlib.sha256(data).hexdigest()
+def bootstrap(installed=False):
+    check(os.path.ismount('/Volumes/Data') and HERE.resolve()==HERE,'mount/path')
+    check(Path(sys.executable).resolve()==PY.resolve(),'fixed runtime')
+    seal=json.loads((HERE/'CODE-SEAL.json').read_text())
+    for name,h in seal.items():check(hashfile(HERE/name)==h,'code seal drift '+name)
+    directory=ROOT if installed else HERE
+    sys.path[:]=[str(directory)]+[p for p in sys.path if p and (p.startswith(sys.base_prefix+'/') or p.startswith(sys.prefix+'/'))]
+    for name in PRELOAD:
+        check(hashfile(ROOT/(name+'.py'))==seal[name+'.py'],'unchanged preload pin')
+        spec=importlib.util.spec_from_file_location(name,ROOT/(name+'.py'));m=importlib.util.module_from_spec(spec);sys.modules[name]=m;spec.loader.exec_module(m)
+    import production_fast_core as core
+    check(core.ROOT==ROOT,'ROOT binding');return core
+
+def voice_fingerprints(c,m):
+    result={}
+    for name in ('voice_links','voice_archive'):
+        h=hashlib.sha256()
+        for row in m.execute('SELECT * FROM '+name+' ORDER BY rowid'):h.update(c.encode(row).encode());h.update(b'\n')
+        result[name]=h.hexdigest()
+    return result
+
+def prepare(c):
+    import image_batch as ib
+    check(not (HERE/'package.json').exists(),'business freeze already exists')
+    items=ib.load_sealed();manifest=HERE/'image-inputs.jsonl'
+    for x in items:
+        for a in x['assets']:
+            st=c.path_ok(a['source_path']).stat();a['stat']=[st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns]
+    with manifest.open('x') as out:
+        for x in items:out.write(c.encode(x)+'\n')
+        out.flush();os.fsync(out.fileno())
+    summary=dict(count=len(items),manifest_sha=hashfile(manifest),links=sum(len(x['assets']) for x in items),unique_assets=len({a['sha256'] for x in items for a in x['assets']}),production_db_opened=False,payload_read=False)
+    put(HERE/'prepared-inputs.json',summary);print(c.encode(summary),flush=True)
+
+def freeze(c,args):
+    check(args.parent_terminal_confirmed,'video writer must be terminal, confirmed by parent')
+    import image_batch as ib,media_lifecycle as life,upgrade_once as up
+    check(not (HERE/'package.json').exists(),'already frozen; never overwrite')
+    prepared=c.strict((HERE/'prepared-inputs.json').read_text())
+    check(hashfile(HERE/'image-inputs.jsonl')==prepared['manifest_sha'],'prepared inputs drift')
+    oldraw=(HERE/'old-release.json').read_bytes();old=c.strict(oldraw.decode());new=dict(old)
+    new.update(files={n:hashfile(HERE/n) for n in c.RELEASE_FILES},before=c.RELEASE_BEFORE,install=list(c.RELEASE_INSTALL))
+    c.release_manifest(c.encode(new));c.release_hashes(new,HERE)
+    check((ROOT/'runtime/media-release.json').read_bytes()==oldraw,'release changed before freeze')
+    with c.held_locks([ROOT/'runtime/update.lock',life.deploy.WORKER]):
+        check(not (life.deploy.LEDGERS/'media-saga.json').exists(),'active/pending media saga; no freeze')
+        check(not (life.deploy.LEDGERS/'media-transition.json').exists(),'pending transition')
+        s=c.ro(life.deploy.SOURCE);t=c.ro(life.deploy.TARGET);m=c.ro(life.deploy.MEDIA)
+        try:
+            for d in (s,t,m):d.execute('BEGIN')
+            binding=up.read_binding(s,t,m,life.deploy.LEDGERS)
+            expected=dict(old['files']);expected.update({'installed/'+k:v for k,v in old['installed'].items()})
+            check(binding['checkpoint']['media_release']['pins']==expected,'old legal pins mismatch')
+            counts={n:m.execute('SELECT count(*) FROM '+n).fetchone()[0] for n in ('voice_links','voice_archive')}
+            media_rowid=m.execute('SELECT max(rowid) FROM candidate_media_receipts').fetchone()[0]
+            put(HERE/'freeze-preflight.json',dict(voice_counts=counts,voice_fingerprints=voice_fingerprints(c,m),media_receipt_rowid=media_rowid,target_preflight_deferred_to_locked_batch=True))
+            p=dict(format=1,old=old,old_sha=hashlib.sha256(oldraw).hexdigest(),new=new,new_pins=life.pins(),binding=binding,target_manifest_sha=prepared['manifest_sha'],target_count=prepared['count'],media_receipt_rowid=media_rowid,voice_baseline_sha=hashfile(HERE/'freeze-preflight.json'),allow_verified_empty_saga=False,payload=json.loads((HERE/'CODE-SEAL.json').read_text()))
+            h=put(HERE/'package.json',p)
+        finally:s.close();t.close();m.close()
+    print(c.encode(dict(state='frozen_not_installed',package_sha=h,count=prepared['count'],next='upgrade --approved-sha '+h+' --parent-terminal-confirmed')),flush=True)
+
+def load_package(c,args):
+    check(args.approved_sha and hashfile(HERE/'package.json')==args.approved_sha,'explicit reviewed package SHA required')
+    p=c.strict((HERE/'package.json').read_text())
+    for n,h in p['payload'].items():check(hashfile(HERE/n)==h,'frozen code changed '+n)
+    check(hashfile(HERE/'image-inputs.jsonl')==p['target_manifest_sha'],'input manifest drift')
+    check(hashfile(HERE/'freeze-preflight.json')==p['voice_baseline_sha'],'voice baseline drift')
+    return p
+
+def batch(c,args,p):
+    import image_batch as ib,media_lifecycle as life
+    c.release_root(ROOT)
+    check(c.strict((ROOT/'runtime/media-release.json').read_text())==p['new'],'upgrade not complete')
+    items=[c.strict(x) for x in (HERE/'image-inputs.jsonl').read_text().splitlines()]
+    check(len(items)==p['target_count'],'count mismatch')
+    with life.session(ROOT,recover=args.recover,manifest_sha=p['target_manifest_sha']) as (t,m,ml,tl):
+        b=ib.ImageBatch(m,items,t)
+        # The upgrade preserved the frozen media token. Only this exact batch may
+        # have advanced it on repeat/recovery; unrelated media writes fail closed.
+        jobs={x['job'] for x in items}
+        for job, in m.execute('SELECT job FROM candidate_media_receipts WHERE rowid>?',(p['media_receipt_rowid'],)):
+            check(job in jobs,'unrelated media writer advanced after freeze')
+        for x in items:
+            for a in x['assets']:
+                st=c.path_ok(a['source_path']).stat();check([st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns]==a['stat'],'frozen source changed')
+        s=c.ro(life.deploy.SOURCE)
+        try:
+            check(life.cp_read(t)['source']==p['binding']['checkpoint']['source'],'frozen receipt source drift')
+            # Exact existing outboxes skip inventory; missing targets use one suffix traversal.
+            ib.ensure_outboxes(t,items,b,tl,s,c.Ledger(life.deploy.LEDGERS/'collector.ledger'),spool_dir=HERE)
+        finally:s.close()
+        result=ib.run_locked(ROOT,items,dict(expires=time.time()+args.grant_hours*3600,recover=args.recover),t,m,ml,tl,b)
+    put(HERE/('batch-result-'+str(time.time_ns())+'.json'),result)
+    print(c.encode(dict(state='batch_terminal',committed=sum(x['state']=='mapping_committed' for x in result['results']),conflicts=sum(x['state']!='mapping_committed' for x in result['results']),metrics=result['metrics'])),flush=True)
+
+def accept(c,args,p):
+    import image_batch as ib,media_lifecycle as life
+    items=[c.strict(x) for x in (HERE/'image-inputs.jsonl').read_text().splitlines()]
+    t=c.ro(life.deploy.TARGET);m=c.ro(life.deploy.MEDIA);missing=[];files={};committed=0;api_samples=[]
+    try:
+        t.execute('BEGIN');m.execute('BEGIN');b=ib.ImageBatch(m,items,t)
+        for x in items:
+            rec=m.execute('SELECT token FROM candidate_media_receipts WHERE job=?',(x['job'],)).fetchone()
+            if not rec:missing.append(dict(job=x['job'],reason=b.conflicts.get(x['job'],'not_committed')));continue
+            r=c.strict(rec[0]);check(ib.scope_baseline(m,x['canonical'],b)==r['after'],'committed scope drift')
+            o=t.execute('SELECT state,receipt FROM production_outbox WHERE job=?',(x['job'],)).fetchone();check(o==('mapping_committed',rec[0]),'outbox not committed')
+            rows=m.execute('SELECT a.*,mm.role,mm.preferred FROM message_media mm JOIN media_assets a USING(sha256) WHERE '+' AND '.join('mm.'+k+'=?' for k in ib.KEY)+' ORDER BY mm.preferred DESC,a.width*a.height DESC,a.size DESC',x['canonical']).fetchall()
+            check(any(a[9]==1 and a[6]==1 and a[2] in ('jpeg','png','gif','webp') for a in rows),'UI missing preferred displayable')
+            for a in x['assets']:
+                row=next((v for v in rows if v[0]==a['sha256'] and v[8]==a['role']),None);check(row is not None,'variant link missing');files[row[0]]=row
+            if args.http and len(api_samples)<12:
+                ordinal=t.execute('WITH ordered AS (SELECT source,generation,table_name,local_id,row_number() OVER (ORDER BY create_time,source,generation,table_name,local_id) AS ordinal FROM current_messages WHERE conversation=?) SELECT ordinal FROM ordered WHERE '+ib.WHERE,(x['conversation'],*x['canonical'])).fetchone()
+                check(ordinal is not None,'current view missing target')
+                api_samples.append((x,ordinal[0],[(a[0],a[8],a[9]) for a in rows]))
+            committed+=1
+        before=c.strict((HERE/'freeze-preflight.json').read_text())['voice_counts']
+        check({n:m.execute('SELECT count(*) FROM '+n).fetchone()[0] for n in before}==before,'voice counts changed')
+        check(voice_fingerprints(c,m)==c.strict((HERE/'freeze-preflight.json').read_text())['voice_fingerprints'],'historical voice rows changed')
+    finally:t.close();m.close()
+    for h,row in files.items():check(hashfile(c.path_ok(ROOT/row[1]))==h,'published file SHA drift')
+    if args.http:
+        from urllib.request import urlopen,Request
+        from urllib.parse import urlencode
+        for x,ordinal,expected in api_samples:
+            url='http://127.0.0.1:8876/api/messages?'+urlencode(dict(conversation=x['conversation'],before=ordinal+1,limit=1))
+            with urlopen(url,timeout=30) as response:result=c.strict(response.read().decode())
+            check(len(result['messages'])==1,'API sample missing');msg=result['messages'][0]
+            check([str(msg[k]) for k in ib.KEY]==list(map(str,x['canonical'])),'API exact identity')
+            check([(a['sha256'],a['role'],a['preferred']) for a in msg['media']]==expected,'API image selection drift')
+        for i,(h,row) in enumerate(files.items()):
+            url='http://127.0.0.1:8876/media/'+h
+            with urlopen(url,timeout=30) as response:
+                check(response.status==200 and response.headers.get_content_type()=={'jpeg':'image/jpeg','png':'image/png'}[row[2]],'HTTP image MIME/status')
+                digest=hashlib.sha256()
+                while True:
+                    chunk=response.read(1024*1024)
+                    if not chunk:break
+                    digest.update(chunk)
+                check(digest.hexdigest()==h,'HTTP image SHA')
+            if i<12:
+                with urlopen(Request(url,method='HEAD'),timeout=30) as response:check(int(response.headers['Content-Length'])==row[3],'HTTP HEAD')
+                with urlopen(Request(url,headers={'Range':'bytes=0-15'}),timeout=30) as response:check(response.status==206 and len(response.read())==16,'HTTP Range')
+    put(HERE/('acceptance-'+str(time.time_ns())+'.json'),dict(committed=committed,missing=missing,unique_files=len(files),file_sha_verified=True,voice_counts_unchanged=True,voice_rows_unchanged=True,http_verified=args.http,api_samples_verified=len(api_samples),real_ui_verified=False,unsupported_recovery_targets=55))
+    print(c.encode(dict(committed=committed,missing=len(missing),unique_files=len(files),http_verified=args.http,real_ui_verified=False)),flush=True)
+    check(not missing,'some authorized targets not published; see acceptance missing reasons')
+
+def main():
+    a=argparse.ArgumentParser();a.add_argument('stage',choices=('prepare','freeze','upgrade','batch','accept','audit'));a.add_argument('--parent-terminal-confirmed',action='store_true');a.add_argument('--approved-sha');a.add_argument('--recover',action='store_true');a.add_argument('--preflight',action='store_true');a.add_argument('--grant-hours',type=float,default=12);a.add_argument('--http',action='store_true');v=a.parse_args()
+    check(0<v.grant_hours<=24,'grant hours');c=bootstrap(v.stage in ('batch','accept'))
+    if v.stage=='audit':print(c.encode(dict(startup_verified=True,root=str(c.ROOT),production_written=False)));return
+    if v.stage=='prepare':prepare(c);return
+    if v.stage=='freeze':freeze(c,v);return
+    p=load_package(c,v)
+    if v.stage=='upgrade':
+        check(v.parent_terminal_confirmed,'writer terminal confirmation required')
+        import upgrade_once as up
+        print(c.encode(up.upgrade(ROOT,p,v.approved_sha,HERE/'upgrade-evidence',v.recover,preflight=v.preflight)),flush=True)
+    elif v.stage=='batch':batch(c,v,p)
+    else:accept(c,v,p)
+if __name__=='__main__':main()

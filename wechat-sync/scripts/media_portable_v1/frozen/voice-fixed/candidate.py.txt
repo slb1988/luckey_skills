@@ -1,0 +1,168 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Review candidate: staged bytes only; production root permanently refused.
+No native reader, discovery, secrets, dependency installer or implicit authorization.
+"""
+import hashlib, io, json, math, os, re, sqlite3, stat, struct, subprocess, time, uuid, wave, zipfile
+from pathlib import Path
+from production_fast_core import (isolated, held_locks, path_ok, require, strict, encode,
+    digest, schema, Ledger, fsync_dir, RESERVE, ro)
+import shutil
+COLS='source generation table_name local_id server_id conversation sender create_time message_type content decode_status raw_json fingerprint deleted first_seen updated_at'.split()
+KEY=COLS[:4]
+WHERE=' AND '.join(k+'=?' for k in KEY)
+METHOD='VoiceInfo_chat_name_id_svr_id_and_silk_sha256'
+RECEIPT='CREATE TABLE candidate_media_receipts(job TEXT PRIMARY KEY, manifest_sha TEXT NOT NULL, token TEXT NOT NULL)'
+def packed(x):return json.dumps(x,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+def sha(x):return hashlib.sha256(packed(x).encode()).hexdigest()
+def byte_sha(b):return hashlib.sha256(b).hexdigest()
+def same(a,b):return encode(a)==encode(b)
+def hash_ok(x):return type(x) is str and re.fullmatch('[0-9a-f]{64}',x)
+def read_bytes(p,limit):
+    require(Path(p).is_file(),'required file missing')
+    p=path_ok(p)
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        st=os.fstat(fd);require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<=limit,'file bound/inode')
+        with os.fdopen(fd,'rb',closefd=False) as f:b=f.read(limit+1)
+        after=os.fstat(fd)
+        require(len(b)==st.st_size and (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)==(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns),'file changed while reading')
+        return b
+    finally:os.close(fd)
+def writable(p):
+    p=path_ok(p)
+    for suffix in ('-wal','-shm','-journal'):
+        q=Path(str(p)+suffix)
+        if q.exists():path_ok(q)
+    d=sqlite3.connect(p.as_uri()+'?mode=rw',uri=True,timeout=0)
+    d.create_function('production_publish',0,lambda:1)
+    d.execute('PRAGMA foreign_keys=ON');d.execute('PRAGMA synchronous=FULL')
+    d.execute('PRAGMA temp_store=MEMORY');d.execute('PRAGMA cache_spill=OFF')
+    return d
+
+def validate_row(row):
+    # Reuse the reviewed producer contract, including strict base64 and installed decoder.
+    from production_row_contract import validate_row as production_validate
+    return production_validate(row)
+
+def job_context(t,job,alias_index=None):
+    j=t.execute('SELECT * FROM production_outbox WHERE job=?',(job,)).fetchone();require(j is not None,'unknown job')
+    ident=strict(j[1]);require(type(ident) is list and len(ident)==4 and type(ident[3]) is int,'invalid identity')
+    r=t.execute('SELECT * FROM messages WHERE '+WHERE,ident).fetchone()
+    require(r and sha(r)==j[2] and not r[13],'stale canonical snapshot')
+    validate_row(r)
+    require(type(r[8]) is int and j[3]==r[8] and (r[8]&0xffffffff) in (3,34,43,49,62),'unsupported message kind')
+    require(j[0]==sha([r[:4],sha(r),r[8]]),'job identity hash')
+    aliases=(alias_index.aliases(t,packed(r[:4]),sha(r)) if alias_index is not None else t.execute('SELECT * FROM generation_aliases_v2 WHERE canonical_identity=? AND canonical_sha=?',(packed(r[:4]),sha(r))).fetchall())
+    require(len(aliases)==1,'ambiguous/missing native alias')
+    a=aliases[0];native=strict(a[0]);n=list(r);n[:4]=native
+    patch=strict(a[3]);require(type(patch) is dict and set(patch)<=set(map(str,range(4,16))),'invalid native patch')
+    for k,v in patch.items():n[int(k)]=v
+    require(sha(n)==a[4] and n[4:9]==list(r[4:9]),'native snapshot drift')
+    validate_row(n)
+    return j,r,dict(job=j[0],canonical=list(r[:4]),native=native,native_sha=a[4],snapshot_sha=j[2],conversation=r[5],server_id=str(r[4]),kind=r[8])
+
+def scope_baseline(m,ident,voice_index=None):
+    result={}
+    for table in ('messages','message_media'):
+        result[table]=m.execute('SELECT * FROM '+table+' WHERE '+WHERE+' ORDER BY rowid',ident).fetchall()
+    result['media_assets']=m.execute('SELECT a.* FROM media_assets a JOIN message_media mm USING(sha256) WHERE '+ ' AND '.join('mm.'+k+'=?' for k in KEY)+' ORDER BY a.sha256',ident).fetchall()
+    clauses=' AND '.join("CAST(json_extract(message_key,'$[%d]') AS TEXT)=?"%i for i in range(4))
+    result['voice_links']=(voice_index.links(ident) if voice_index is not None else m.execute("SELECT * FROM voice_links WHERE CASE WHEN json_valid(message_key) THEN json_type(message_key)='array' AND json_array_length(message_key)=4 AND "+clauses+' ELSE 0 END',tuple(str(x) for x in ident)).fetchall())
+    result['voice_archive']=m.execute('SELECT va.* FROM voice_archive va JOIN message_media mm ON va.sha256=mm.sha256 WHERE '+ ' AND '.join('mm.'+k+'=?' for k in KEY)+' ORDER BY va.conversation,va.sha256',ident).fetchall()
+    result['schema_sha']=digest(schema(m))
+    return digest(result)
+
+def budget(d,root,asset_bytes):
+    page=d.execute('PRAGMA page_size').fetchone()[0];pages=d.execute('PRAGMA page_count').fetchone()[0]
+    mode=d.execute('PRAGMA journal_mode').fetchone()[0];require(mode in ('wal','delete'),'journal unsupported')
+    # Conservative entire-database transaction growth reserve, including WAL frame headers.
+    growth=8*1024**2;cap=pages+(growth+page-1)//page
+    required=2*cap*(page+24)+asset_bytes*2+1024**2
+    require(shutil.disk_usage(root).free-required>=RESERVE,'disk reserve')
+    d.execute('PRAGMA max_page_count='+str(cap))
+    return required
+
+def video_tool_pins():
+    result={}
+    for p in map(Path,('/opt/homebrew/bin/ffmpeg','/opt/homebrew/bin/ffprobe')):
+        # Homebrew executables may be symlinks; pin resolved immutable object path+bytes.
+        resolved=p.resolve(strict=True);h=hashlib.sha256()
+        with resolved.open('rb') as f:
+            for chunk in iter(lambda:f.read(1024**2),b''):h.update(chunk)
+        result[str(p)]=dict(resolved=str(resolved),sha256=h.hexdigest())
+    return result
+
+def run(args):
+    p=subprocess.run([str(x) for x in args],capture_output=True,timeout=120,env={'PATH':'/usr/bin:/bin','PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(Path(__file__).parent/'tmp'),'SQLITE_TMPDIR':str(Path(__file__).parent/'tmp')})
+    require(p.returncode==0,'offline validator failed (payload suppressed)');return p.stdout
+
+def run_pinned(root,blob,args,index):
+    # External tools never reopen the mutable staging pathname after SHA verification.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='validated-',dir=root/'tmp') as folder:
+        p=Path(folder)/'input'
+        with p.open('xb') as f:os.chmod(p,0o400);f.write(blob);f.flush();os.fsync(f.fileno())
+        argv=list(args);argv[index]=p
+        return run(argv)
+
+def validate_assets(root,manifest,decoder=None):
+    out=[];kind=manifest['kind']&0xffffffff;roles=set()
+    memory=manifest.get('memory_budget_bytes',256*1024**2)
+    require(type(memory) is int and memory>0,'invalid memory budget')
+    sizes=[]
+    for a in manifest['assets']:
+        require(type(a.get('path')) is str and Path(a['path']).name==a['path'],'staging basename required')
+        sizes.append(path_ok(root/'staging'/a['path']).stat().st_size)
+    require(sum(sizes)*3<=memory,'aggregate validation memory budget; review higher resource budget')
+    require(shutil.disk_usage(root).free-sum(sizes)*4>=RESERVE,'staging resource budget')
+    for a in manifest['assets']:
+        require(set(a)=={'path','sha256','format','role'},'asset fields')
+        require(a['role'] not in roles,'duplicate role');roles.add(a['role'])
+        require(type(a['path']) is str and Path(a['path']).name==a['path'],'staging basename required')
+        p=root/'staging'/a['path'];b=read_bytes(p,memory//3)
+        require(hash_ok(a['sha256']) and byte_sha(b)==a['sha256'],'asset SHA mismatch')
+        out.append((a,b,p))
+    byrole={a['role']:(a,b,p) for a,b,p in out};meta={}
+    if kind==34:
+        require(roles=={'voice_original','voice_exact'},'voice pair required')
+        a,b,p=byrole['voice_original'];require(a['format']=='silk','voice original format')
+        offset=1 if b.startswith(b'\x02#!SILK_V3') else 0
+        require(b[offset:offset+9]==b'#!SILK_V3','SILK header');offset+=9;frames=0
+        while offset<len(b):
+            require(offset+2<=len(b),'SILK truncated size');n=struct.unpack('<h',b[offset:offset+2])[0];offset+=2
+            require(0<n<=len(b)-offset,'SILK framing');offset+=n;frames+=1
+        require(frames>0,'empty SILK')
+        wa,wb,wp=byrole['voice_exact'];require(wa['format']=='wav','voice playable format')
+        with wave.open(io.BytesIO(wb),'rb') as w:
+            require((w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getcomptype())==(1,2,24000,'NONE'),'WAV format')
+            n=w.getnframes();pcm=w.readframes(n+1);require(n>0 and len(pcm)==n*2,'WAV frames')
+        require(decoder and hash_ok(manifest.get('decoder_sha')),'independent SILK decoder required')
+        require(byte_sha(read_bytes(decoder,64*1024**2))==manifest['decoder_sha'],'decoder pin mismatch')
+        tmp=root/'tmp'/('decode-'+uuid.uuid4().hex+'.pcm')
+        try:
+            run_pinned(root,b,[decoder,p,tmp,'-Fs_API','24000','-quiet'],1)
+            require(read_bytes(tmp,memory)==pcm,'independent decoded PCM mismatch')
+        finally:
+            if tmp.exists():tmp.unlink()
+        meta['voice_exact']={'frames':n,'duration_ms':n/24}
+    elif kind in (43,62):
+        require(manifest.get('tool_pins')==video_tool_pins(),'video tool pin mismatch')
+        require(roles=={'video_original','video_compatible'},'video original and compatible required')
+        for role,(a,b,p) in byrole.items():
+            require(a['format']=='iso_bmff' and len(b)>12 and b[4:8]==b'ftyp','video container')
+            j=strict(run_pinned(root,b,['/opt/homebrew/bin/ffprobe','-v','error','-protocol_whitelist','file,pipe','-show_streams','-show_format','-of','json',p],-1).decode())
+            run_pinned(root,b,['/opt/homebrew/bin/ffmpeg','-v','error','-xerror','-nostdin','-protocol_whitelist','file,pipe','-i',p,'-f','null','-'],8)
+            v=[s for s in j['streams'] if s['codec_type']=='video'];au=[s for s in j['streams'] if s['codec_type']=='audio']
+            duration=float(j['format'].get('duration',0));require(v and math.isfinite(duration) and duration>0,'video duration')
+            if role=='video_compatible':require(all(s.get('codec_name')=='h264' and s.get('pix_fmt')=='yuv420p' for s in v) and all(s.get('codec_name')=='aac' for s in au),'browser codec unsupported')
+            meta[role]={'width':v[0]['width'],'height':v[0]['height']}
+        require(manifest.get('tool_pins')==video_tool_pins(),'video tools changed during validation')
+    elif kind==49:
+        require(roles=={'attachment_original'},'file role')
+        a,b,p=out[0];require(a['format'] in ('pdf','zip_container','attachment'),'file format')
+        if a['format']=='pdf':require(b.startswith(b'%PDF-') and b.rstrip().endswith(b'%%EOF'),'PDF envelope')
+        if a['format']=='zip_container':
+            with zipfile.ZipFile(io.BytesIO(b)) as z:
+                require(sum(i.file_size for i in z.infolist())<=memory,'ZIP expansion bound');require(z.testzip() is None,'ZIP CRC')
+    else:require(False,'image adapter intentionally not replaced')
+    return out,meta

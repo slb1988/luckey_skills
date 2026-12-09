@@ -1,0 +1,68 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Exact sealed source reader. No changes to production path_ok or pins."""
+import os,stat,hashlib
+from pathlib import Path
+import candidate as c
+ACCOUNT=Path('/HOME_REBIND/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/ACCOUNT_REBIND')
+HERE=Path(__file__).absolute().parent
+SHA='BUSINESS_SHA_REBIND'
+def stamp(s):return (s.st_dev,s.st_ino,s.st_mode,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+def open_exact(p,root,device):
+ p=Path(p);c.require(p.is_absolute() and '..' not in p.parts and p.is_relative_to(root),'source outside exact root')
+ fd=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+ try:
+  parts=p.parts[1:]
+  for i,part in enumerate(parts):
+   flags=os.O_RDONLY|os.O_NOFOLLOW|(os.O_DIRECTORY if i<len(parts)-1 else 0)
+   child=os.open(part,flags,dir_fd=fd);os.close(fd);fd=child
+   st=os.fstat(fd);prefix=Path('/').joinpath(*parts[:i+1])
+   if prefix==root or prefix.is_relative_to(root):c.require(st.st_dev==device,'source subtree device drift')
+  st=os.fstat(fd)
+  c.require(stat.S_ISREG(st.st_mode) and st.st_nlink==1,'source regular singlelink required')
+  c.require(stamp(os.stat(p,follow_symlinks=False))==stamp(st),'source fd/path identity')
+  out=fd;fd=None;return out
+ finally:
+  if fd is not None:os.close(fd)
+class Sources:
+ def __init__(self,items,raw):
+  c.require(c.byte_sha(raw)==SHA,'exact source manifest SHA')
+  c.require(items==[c.strict(l) for l in raw.decode().splitlines()],'source scope binding')
+  c.require(len(items)==1070 and {x['account'] for x in items}=={ACCOUNT.name},'source account scope')
+  c.require(os.path.ismount('/Volumes/Data'),'Data unmounted')
+  self.roots={ACCOUNT:ACCOUNT.stat().st_dev,HERE/'compat':c.path_ok(HERE/'compat').stat().st_dev}
+  c.require(self.roots[ACCOUNT]!=self.roots[HERE/'compat'],'expected real two-device source/destination')
+  self.allowed={};self.identities={}
+  for x in items:
+   for a in x['assets']:
+    p=Path(a['source_path']);r=HERE/'compat' if a['role']=='video_compatible' else ACCOUNT
+    c.require(p.is_relative_to(r),'sealed account/role root mismatch')
+    old=self.allowed.get(str(p));key=(a['sha256'],a['bytes'],a['mtime_ns'],r)
+    c.require(old is None or old==key,'source manifest conflict');self.allowed[str(p)]=key
+ def read(self,a,preflight=False):
+  p=Path(a['source_path']);key=self.allowed.get(str(p))
+  c.require(key is not None and key[:3]==(a['sha256'],a['bytes'],a['mtime_ns']),'unlisted source denied')
+  root=key[3];c.require(root.stat().st_dev==self.roots[root],'root device drift')
+  if root==HERE/'compat':c.path_ok(p)
+  fd=open_exact(p,root,self.roots[root])
+  try:
+   st=os.fstat(fd);c.require(st.st_size==a['bytes'] and st.st_mtime_ns==a['mtime_ns'],'source stat drift')
+   if str(p) in self.identities:c.require(stamp(st)==self.identities[str(p)],'preflight identity drift')
+   with os.fdopen(fd,'rb',closefd=False) as f:b=f.read(a['bytes']+1)
+   c.require(len(b)==a['bytes'] and hashlib.sha256(b).hexdigest()==a['sha256'],'source SHA drift')
+   c.require(stamp(os.fstat(fd))==stamp(st) and stamp(os.stat(p,follow_symlinks=False))==stamp(st),'source changed while read')
+   # Rewalk all components to reject parent replacement, using another pinned fd.
+   check=open_exact(p,root,self.roots[root])
+   try:c.require(stamp(os.fstat(check))==stamp(st),'source path replaced')
+   finally:os.close(check)
+   if preflight:self.identities[str(p)]=stamp(st)
+   else:c.require(str(p) in self.identities,'all-source preflight required before writes')
+   return b
+  finally:os.close(fd)
+ def preflight(self,items):
+  count=0
+  for x in items:
+   for a in x['assets']:
+    if a['source_path'] not in self.identities:self.read(a,True);count+=1
+    dest=HERE.parent.parent/a['destination'];c.path_ok(dest.parent)
+    if dest.exists():c.require(c.byte_sha(c.read_bytes(dest,max(a['bytes'],1)))==a['sha256'],'existing destination SHA drift')
+  return dict(unique_sources=count,targets=len(items),devices={str(k):v for k,v in self.roots.items()},all_sha_permissions_fd_identity_checked=True)

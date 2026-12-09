@@ -1,0 +1,229 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Bounded voice-only candidate. Exact external authorization; no installer.
+One locked lifecycle session, unchanged per-item two-DB saga, no batch transaction.
+"""
+import argparse, contextlib, tempfile
+from candidate import *
+import importer
+from media_lifecycle import session,deploy,cp_read
+def extract(*args,**kwargs):
+    from receipt_inventory import extract as implementation
+    return implementation(*args,**kwargs)
+
+class SessionLedger(Ledger):
+    """Read cache only; unchanged durable append/rotate/reconcile protocol.
+    Held shared update+worker locks, per-operation inode/size/time checks. Cache
+    never crosses a session. Any unowned write fails closed, not refreshed.
+    """
+    def __init__(self,ledger):
+        super().__init__(ledger.path);self.cached=None;self.signature=None
+    def stamp(self):
+        st=self.path.lstat()
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink==1,'ledger inode unsafe')
+        return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    def records(self):
+        now=self.stamp()
+        if self.cached is None:
+            self.cached=super().records();require(self.stamp()==now,'ledger changed during cache build');self.signature=now
+        else:require(now==self.signature,'ledger changed outside session')
+        return self.cached
+    def append(self,kind,**fields):
+        self.records()
+        r=super().append(kind,**fields)
+        # append and any rotation were performed by reviewed Ledger implementation.
+        self.cached.append(r);self.signature=self.stamp()
+        return r
+    def rotate(self,db_token):
+        super().rotate(db_token);self.cached=None;self.signature=None
+        self.records()
+
+class FileConflict(Exception):pass
+
+class Batch:
+    def __init__(self,m,items,t=None):
+        self.db=m;self.version=m.execute('PRAGMA data_version').fetchone()[0]
+        self.db_path=Path(m.execute('PRAGMA database_list').fetchone()[2])
+        st=path_ok(self.db_path).stat();self.db_inode=(st.st_dev,st.st_ino)
+        self.items={x['job']:x for x in items};require(len(self.items)==len(items),'duplicate job')
+        self.target=t;self.alias_index={}
+        self.target_path=Path(t.execute('PRAGMA database_list').fetchone()[2]) if t is not None else None
+        st=path_ok(self.target_path).stat() if self.target_path is not None else None
+        self.target_inode=(st.st_dev,st.st_ino) if st is not None else None
+        self.target_version=t.execute('PRAGMA data_version').fetchone()[0] if t is not None else None
+        if t is not None:
+            wanted={(packed(x['canonical']),x['snapshot_sha']) for x in items}
+            for a in t.execute('SELECT * FROM generation_aliases_v2'):
+                key=(a[1],a[2])
+                if key in wanted:self.alias_index.setdefault(key,[]).append(tuple(a))
+            require(t.execute('PRAGMA data_version').fetchone()[0]==self.target_version,'target changed during alias cache')
+        self.prepared=None;self.index={};self.metrics=dict(decoder_calls=0,receipt_extractions=0,semantic_full_scans=1)
+        # SQLite's exact CAST semantics, including noncanonical JSON spacing/types.
+        cols=','.join("CAST(json_extract(message_key,'$[%d]') AS TEXT)"%i for i in range(4))
+        for r in m.execute("SELECT message_key,link_json,"+cols+" FROM voice_links WHERE CASE WHEN json_valid(message_key) THEN json_type(message_key)='array' AND json_array_length(message_key)=4 ELSE 0 END"):
+            self.index.setdefault(tuple(r[2:]),[]).append(tuple(r[:2]))
+    def aliases(self,t,canonical,snapshot):
+        if self.target is None:return t.execute('SELECT * FROM generation_aliases_v2 WHERE canonical_identity=? AND canonical_sha=?',(canonical,snapshot)).fetchall()
+        st=path_ok(self.target_path).stat()
+        require((st.st_dev,st.st_ino)==self.target_inode,'target inode changed outside alias cache')
+        require(t is self.target and t.execute('PRAGMA data_version').fetchone()[0]==self.target_version,'target changed outside alias cache')
+        return self.alias_index.get((canonical,snapshot),[])
+    def guard(self):
+        st=path_ok(self.db_path).stat();require((st.st_dev,st.st_ino)==self.db_inode,'media inode changed outside session cache')
+        require(self.db.execute('PRAGMA data_version').fetchone()[0]==self.version,'media changed outside session cache')
+    def links(self,ident):
+        self.guard()
+        return self.index.get(tuple(str(x) for x in ident),[])
+    def refresh(self,m,ident):
+        # Only this session can write; preexisting semantic variants were rejected.
+        rows=m.execute('SELECT * FROM voice_links WHERE message_key=?',(packed(ident),)).fetchall()
+        self.index[tuple(str(x) for x in ident)]=rows
+    def validate_assets(self,root,manifest,decoder=None):
+        if self.prepared is not None:
+            mh,result=self.prepared;self.prepared=None
+            require(mh==digest(manifest),'per-item byte cache mismatch')
+            return result
+        x=self.items[manifest['job']];out=[]
+        require(manifest['assets']==x['assets'] and manifest['decode_evidence']==x['decode_evidence'],'sealed asset binding')
+        e=x['decode_evidence'];require(e['independent_repeat_pcm_equal'] is True and hash_ok(e['decoder_sha256']),'sealed decoder pin')
+        require(e['decoder_sha256']==manifest['decoder_sha'],'decoder pin drift')
+        require(len(x['assets'])==2 and {(a['role'],a['format']) for a in x['assets']}=={('voice_original','silk'),('voice_exact','wav')},'voice asset pair')
+        for a in x['assets']:
+            p=path_ok(a['source_path']);require(p.is_absolute(),'absolute source required')
+            b=read_bytes(p,85*1024**2)
+            require(len(b)==a['bytes'] and byte_sha(b)==a['sha256'],'sealed file SHA drift')
+            require(a['destination']=='media/'+a['sha256']+'.'+a['format'],'deterministic path')
+            dest=root/a['destination']
+            if dest.exists():
+                if read_bytes(dest,85*1024**2)!=b:raise FileConflict('different SHA at deterministic destination')
+            out.append((a,b,p))
+        return out,{'voice_exact':{'frames':e['frames'],'duration_ms':e['duration_ms']}}
+
+def inventory_once(s,t,sl,tl,items,batch,full_receipts=None,spool_dir=None):
+    wanted={(tuple(x['canonical']),x['snapshot_sha']):x for x in items};found=set()
+    require(len(wanted)==len(items),'duplicate target snapshot')
+    def emit(v):
+        if v['category']!='media':return
+        r=v['item'];key=(tuple(r['canonical']),r['snapshot_sha'])
+        if key not in wanted:return
+        x=wanted[key];require(key not in found,'ambiguous receipt candidate')
+        for k in ('canonical','snapshot_sha','native','native_sha','kind'):require(r[k]==x[k],'receipt identity drift')
+        require(x['job']==sha([x['canonical'],x['snapshot_sha'],x['kind']]),'job digest')
+        found.add(key)
+    requested={v for x in items for v in x['receipt_shas']}
+    receipt_shas=[digest(strict(r[0])) for r in t.execute('SELECT receipt FROM production_batches ORDER BY serial') if digest(strict(r[0])) in requested]
+    require(set(receipt_shas)==requested,'receipt set missing')
+    if full_receipts is not None:
+        require(type(full_receipts) is list and full_receipts and all(hash_ok(v) for v in full_receipts),'full receipt list')
+        require(len(set(full_receipts))==len(full_receipts) and requested<=set(full_receipts),'inventory must contain authorized receipts')
+        receipt_shas=full_receipts
+    batch.metrics['receipt_extractions']+=1
+    # Existing extractor validates receipts/ledgers, source checkpoint and aliases.
+    with tempfile.TemporaryDirectory(prefix='voice-inventory-',dir=spool_dir or deploy.ROOT/'runtime') as folder:
+        spool=sqlite3.connect(Path(folder)/'spool.sqlite')
+        try:
+            spool.execute('PRAGMA cache_size=-4096');spool.execute('PRAGMA temp_store=MEMORY')
+            extract(s,t,receipt_shas,sl,tl,emit=emit,spool=spool)
+        finally:spool.close()
+    require(found==set(wanted),'missing exact receipt target')
+
+def enqueue_one(t,tl,x):
+    values=(x['job'],packed(x['canonical']),x['snapshot_sha'],x['kind'])
+    old=t.execute('SELECT job,identity,snapshot_sha,kind FROM production_outbox WHERE job=?',(x['job'],)).fetchone()
+    require(old is None or tuple(old)==values,'outbox collision')
+    if old:return
+    from fast_publish import transaction_begin,commit
+    receipt=transaction_begin(t,tl,'media_enqueue')
+    receipt.update(request_sha=digest({k:x[k] for k in ('receipt_shas','canonical','snapshot_sha')}),receipt_shas=x['receipt_shas'],job=x['job'],checkpoint=digest(cp_read(t)))
+    t.execute("INSERT INTO production_outbox VALUES(?,?,?,?,'waiting_authorization',NULL)",values)
+    commit(t,tl,receipt,None)
+
+def run_locked(root,items,grant,t,m,ml,tl,batch,fault=None):
+    @contextlib.contextmanager
+    def shared(*args,**kwargs):yield t,m,ml,tl
+    ml=SessionLedger(ml);tl=SessionLedger(tl)
+    results=[]
+    for i,x in enumerate(items):
+        # Authorization is checked again at each item, not silently extended.
+        require(0<grant['expires']-time.time()<=86400,'batch authorization expired')
+        batch.guard()
+        enqueue_one(t,tl,x)
+        _,row,context=job_context(t,x['job'],batch)
+        for k in ('canonical','snapshot_sha','native','native_sha','kind'):require(context[k]==x[k],'exact identity drift')
+        receipt=m.execute('SELECT token FROM candidate_media_receipts WHERE job=?',(x['job'],)).fetchone()
+        baseline=strict(receipt[0])['before'] if receipt else scope_baseline(m,row[:4],batch)
+        manifest=dict(context,baseline=baseline,schema=1,account=x['account'],shard=x['shard'],chat_name_id=x['chat_name_id'],assets=x['assets'],decode_evidence=x['decode_evidence'],decoder_sha=x['decode_evidence']['decoder_sha256'])
+        g=dict(purpose='staged-import',allow_mapping=True,manifest_sha=digest(manifest),expires=grant['expires'])
+        try:
+            # Preflight per-file conflicts before any media PREPARE; later items continue.
+            prepared=batch.validate_assets(root,manifest)
+            batch.prepared=(digest(manifest),prepared)
+        except FileConflict:
+            if receipt:require(False,'committed destination drift')
+            result=dict(job=x['job'],state='file_conflict');results.append(result)
+            print(encode(result),flush=True);continue
+        importer.apply(root,manifest,g,session=shared,batch=batch,recover=bool(grant.get('recover')),fault=fault(i) if fault else None)
+        del prepared
+        results.append(dict(job=x['job'],state='mapping_committed'))
+        if (i+1)%grant.get('batch_size',32)==0:print(encode(dict(completed=i+1,metrics=batch.metrics)),flush=True)
+    return dict(results=results,metrics=batch.metrics)
+
+def load_inputs(manifest,expected,export):
+    raw=read_bytes(manifest,64*1024**2);require(byte_sha(raw)==expected,'input manifest SHA')
+    items=[strict(line) for line in raw.decode().splitlines()]
+    seal=strict(read_bytes(export/'seal.json',1024**2).decode())
+    require(seal['status']=='complete','unsealed export')
+    # Bind existing sealed JSONL and each success record, without running decoder.
+    blob=read_bytes(export/'export-manifest.jsonl',256*1024**2)
+    require(byte_sha(blob)==seal['manifest_sha256'],'export seal drift')
+    exported={}
+    for line in blob.decode().splitlines():
+        r=strict(line);exported[r['target']['job']]=r
+    checked_decoders=set()
+    for x in items:
+        require(x['export_manifest_sha256']==seal['manifest_sha256'],'export manifest binding')
+        r=exported[x['job']]
+        pin=(r['decoder_path'],r['decoder_sha256'])
+        if pin not in checked_decoders:
+            require(byte_sha(read_bytes(Path(pin[0]),64*1024**2))==pin[1],'decoder pin drift');checked_decoders.add(pin)
+        require(r['status']=='success','export not successful')
+        # Exact detailed projection is checked by verify_export_item below.
+        verify_export_item(x,r,export)
+    return items
+
+def verify_export_item(x,r,export):
+    require(sha([r['canonical_snapshot'][k] for k in COLS])==x['snapshot_sha'],'sealed snapshot mismatch')
+    require(x['receipt_shas']==[r['binding']['receipt']['sha']],'sealed receipt binding')
+    require(r['target']['chat_name_id']==x['chat_name_id'] and r['target']['shard']==x['shard'],'sealed native provenance')
+    for a in x['assets']:require(path_ok(a['source_path']).is_relative_to(export/'audio'/x['job']),'export source scope')
+    require(sha([r['native_snapshot'][k] for k in COLS])==x['native_sha'],'sealed native snapshot mismatch')
+    for k in ('canonical','native','native_sha','snapshot_sha','kind'):require(r['binding'][k]==x[k],'sealed identity binding')
+    require({k:r[k] for k in x['decode_evidence']}==x['decode_evidence'],'sealed decode evidence mismatch')
+    for a,prefix in zip(x['assets'],('source','wav')):
+        require(a['source_path']==r[prefix+'_path'] and a['sha256']==r[prefix+'_sha256'] and a['bytes']==r[prefix+'_bytes'],'sealed asset mismatch')
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--root',type=Path,required=True);p.add_argument('--manifest',type=Path,required=True);p.add_argument('--manifest-sha',required=True);p.add_argument('--export',type=Path,required=True);p.add_argument('--grant',type=Path);p.add_argument('--check-inputs-only',action='store_true');p.add_argument('--recover',action='store_true');p.add_argument('--inventory-receipts',type=Path);p.add_argument('--inventory-receipts-sha');a=p.parse_args()
+    if a.check_inputs_only:
+        items=load_inputs(a.manifest,a.manifest_sha,a.export)
+        print(encode(dict(state='sealed_inputs_verified',count=len(items),decoder_calls=0,production_db_opened=False,payload_rehashed=False)));return
+    require(a.grant is not None,'explicit grant file required')
+    from media_outbox_consumer import configure_isolated
+    root=configure_isolated(a.root);g=strict(read_bytes(a.grant,1024**2).decode())
+    require(g.get('purpose')=='exact-voice-batch-import' and g.get('status')=='GRANTED' and g.get('allow_mapping') is True and g.get('manifest_sha256')==a.manifest_sha,'explicit exact batch grant required')
+    require(type(g.get('expires')) in (int,float) and math.isfinite(g['expires']) and 0<g['expires']-time.time()<=86400,'grant expiry')
+    require(g.get('batch_size',32) in (32,64),'batch size')
+    items=load_inputs(a.manifest,a.manifest_sha,a.export);require(len(items)==g['count'],'exact authorized count');g['recover']=a.recover
+    full_receipts=None
+    if a.inventory_receipts is not None:
+        raw=read_bytes(a.inventory_receipts,1024**2)
+        require(byte_sha(raw)==a.inventory_receipts_sha,'inventory receipt file SHA')
+        full_receipts=strict(raw.decode())
+    else:require(a.inventory_receipts_sha is None,'receipt path missing')
+    with session(root,recover=a.recover,manifest_sha=a.manifest_sha) as (t,m,ml,tl):
+        batch=Batch(m,items,t)
+        s=ro(deploy.SOURCE)
+        try:inventory_once(s,t,Ledger(deploy.LEDGERS/'collector.ledger'),tl,items,batch,full_receipts)
+        finally:s.close()
+        result=run_locked(root,items,g,t,m,ml,tl,batch)
+    print(encode(result))
+if __name__=='__main__':main()

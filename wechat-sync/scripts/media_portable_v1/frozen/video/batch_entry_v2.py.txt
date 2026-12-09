@@ -1,0 +1,76 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Nonvoice orchestration candidate. No deployment, pin overrides or DB replacement.
+Reuses deployed two-DB importer and one held lifecycle session. Must be reviewed
+and authorized by parent; never invoked with --apply during preparation.
+chat_name_id=1 is explicitly a NONVOICE adapter schema sentinel, NOT an index ID.
+Native identity comes solely from exact generation aliases and receipt context.
+"""
+import sys
+sys.dont_write_bytecode=True
+from pathlib import Path
+ROOT=Path('/Volumes/Data/wechat-sync');HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(ROOT))
+import argparse,contextlib,json,time,hashlib,collections
+import candidate as c, importer
+from voice_batch import Batch,SessionLedger,inventory_once,enqueue_one
+from media_lifecycle import session,deploy
+from source_guard_v2 import Sources
+
+class NonvoiceBatch(Batch):
+ def validate_assets(self,root,manifest,decoder=None):
+  self.guard();x=self.items[manifest['job']]
+  c.require((manifest['kind']&0xffffffff) in (43,62,49),'nonvoice only')
+  c.require(manifest['assets']==[{k:a[k] for k in ('path','sha256','format','role')} for a in x['assets']],'sealed asset binding')
+  out=[];meta={}
+  for a in x['assets']:
+   p=Path(a['source_path']);b=self.sources.read(a)
+   dest=root/a['destination'];c.path_ok(dest.parent)
+   if dest.exists():c.path_ok(dest)
+   c.require(a['destination']=='media/'+a['sha256']+'.'+{'iso_bmff':'mp4','zip_container':'zip','attachment':'bin'}.get(a['format'],a['format']),'destination mismatch')
+   c.require(a['validation_status']=='ready','unvalidated asset')
+   if a['role'].startswith('video_'):c.require(a['full_decode'] is True,'video full decode absent')
+   if a['role']=='video_compatible':c.require(a['codec_contract']=='h264_yuv420p_aac','compatible codec absent')
+   out.append(({k:a[k] for k in ('path','sha256','format','role')},b,p));meta[a['role']]=a['metadata']
+  return out,meta
+
+def main():
+ p=argparse.ArgumentParser();p.add_argument('--apply',action='store_true');p.add_argument('--grant',type=Path);p.add_argument('--recover',action='store_true');args=p.parse_args()
+ seal=c.strict((HERE/'seal.json').read_text());raw=c.read_bytes(HERE/'production-manifest.jsonl',64*1024**2)
+ c.require(c.byte_sha(raw)==seal['manifest_sha256'],'manifest drift');items=[c.strict(l) for l in raw.decode().splitlines()]
+ for name,h in seal['code_pins'].items():c.require(c.byte_sha(c.read_bytes(Path(name),8*1024**2))==h,'code drift '+name)
+ c.require(c.video_tool_pins()==seal['tool_pins'],'tool drift')
+ c.require(len(items)==seal['count'] and len({x['job'] for x in items})==len(items),'scope drift')
+ receipt_raw=c.read_bytes(Path(seal['inventory_receipts_path']),1024**2);c.require(c.byte_sha(receipt_raw)==seal['inventory_receipts_sha256'],'receipt input drift')
+ if not args.apply:
+  print(c.encode(dict(state='manifest_and_code_checked_only',count=len(items),production_written=False)));return
+ c.require(args.grant is not None,'explicit parent-approved grant required');g=c.strict(args.grant.read_text())
+ c.require(g.get('purpose')=='exact-video-file-batch-import' and g.get('status')=='GRANTED' and g.get('allow_mapping') is True and g.get('manifest_sha256')==seal['manifest_sha256'] and g.get('count')==len(items),'exact batch authorization')
+ c.require(type(g.get('expires')) in (int,float) and 0<g['expires']-time.time()<=86400,'authorization expired')
+ repair=c.strict((HERE/'repair-code-seal.json').read_text())
+ for name,h in repair['new_code_pins'].items():c.require(c.byte_sha(c.read_bytes(HERE/name,8*1024**2))==h,'repair code drift')
+ sources=Sources(items,raw);preflight=sources.preflight(items)
+ (HERE/'source-preflight-v2.json').write_text(c.encode(preflight));print(c.encode(preflight),flush=True)
+ c.require(0<g['expires']-time.time()<=86400,'authorization expired after preflight')
+ with session(ROOT,recover=args.recover,manifest_sha=seal['manifest_sha256']) as (t,m,ml,tl):
+  batch=NonvoiceBatch(m,items,t);batch.sources=sources;ml=SessionLedger(ml);tl=SessionLedger(tl)
+  missing=[x for x in items if not t.execute('SELECT 1 FROM production_outbox WHERE job=?',(x['job'],)).fetchone()]
+  if missing:
+   s=c.ro(deploy.SOURCE)
+   try:inventory_once(s,t,c.Ledger(deploy.LEDGERS/'collector.ledger'),tl,missing,batch,c.strict(receipt_raw.decode()),HERE)
+   finally:s.close()
+   print(c.encode(dict(state='full_inventory_verified',missing=len(missing))),flush=True)
+  @contextlib.contextmanager
+  def shared(*a,**kw):yield t,m,ml,tl
+  for i,x in enumerate(items):
+   c.require(0<g['expires']-time.time()<=86400,'authorization expired')
+   enqueue_one(t,tl,x)
+   _,row,context=c.job_context(t,x['job'],batch)
+   for k in ('canonical','snapshot_sha','native','native_sha','kind'):c.require(context[k]==x[k],'identity drift')
+   receipt=m.execute('SELECT token FROM candidate_media_receipts WHERE job=?',(x['job'],)).fetchone()
+   baseline=c.strict(receipt[0])['before'] if receipt else c.scope_baseline(m,row[:4],batch)
+   manifest=dict(context,baseline=baseline,schema=1,account=x['account'],shard=x['native'][0],chat_name_id=1,nonvoice_chat_name_id_is_schema_sentinel=True,assets=[{k:a[k] for k in ('path','sha256','format','role')} for a in x['assets']],validation_seal_sha=seal['validation_sha256'],tool_pins=seal['tool_pins'])
+   grant=dict(purpose='staged-import',allow_mapping=True,manifest_sha=c.digest(manifest),expires=g['expires'])
+   result=importer.apply(ROOT,manifest,grant,session=shared,batch=batch,recover=args.recover)
+   print(c.encode(dict(index=i+1,count=len(items),job=x['job'],state=result['state'])),flush=True)
+ print(c.encode(dict(state='all_exact_mappings_committed',count=len(items),http_verified=False,ui_verified=False)),flush=True)
+if __name__=='__main__':main()

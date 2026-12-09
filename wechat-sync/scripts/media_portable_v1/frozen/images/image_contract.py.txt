@@ -1,0 +1,45 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""JPEG/PNG byte contract. Asset metadata never contains a message role."""
+import io
+from candidate import require, byte_sha
+ROLES=frozenset(('thumbnail','decoded_variant_unproven_original'))
+def dimensions(blob,fmt):
+    require(fmt in ('jpeg','png'),'unsupported image format')
+    if fmt=='png':
+        require(blob.startswith(b'\x89PNG\r\n\x1a\n') and len(blob)>=33 and blob[12:16]==b'IHDR','PNG signature')
+        w=int.from_bytes(blob[16:20],'big');h=int.from_bytes(blob[20:24],'big')
+    else:
+        require(blob.startswith(b'\xff\xd8\xff'),'JPEG signature');i=2;w=h=0
+        while i<len(blob):
+            require(blob[i]==255,'JPEG marker');i+=1
+            while i<len(blob) and blob[i]==255:i+=1
+            require(i<len(blob),'JPEG marker truncated');marker=blob[i];i+=1
+            if marker in (0xd9,0xda):break
+            if marker in (0x01,*range(0xd0,0xd8)):continue
+            require(i+2<=len(blob),'JPEG segment truncated');n=int.from_bytes(blob[i:i+2],'big')
+            require(n>=2 and i+n<=len(blob),'JPEG segment size')
+            if marker in (0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf):
+                require(n>=8,'JPEG SOF');h=int.from_bytes(blob[i+3:i+5],'big');w=int.from_bytes(blob[i+5:i+7],'big');break
+            i+=n
+    require(0<w<=100000 and 0<h<=100000 and w*h<=178956970,'image dimensions bound')
+    return w,h
+
+def inspect(blob,fmt,sealed=None):
+    w,h=dimensions(blob,fmt)
+    if sealed is None:
+        from PIL import Image
+        with Image.open(io.BytesIO(blob)) as image:
+            require(image.format=={'jpeg':'JPEG','png':'PNG'}[fmt] and image.size==(w,h),'image actual format')
+            for frame in range(getattr(image,'n_frames',1)):
+                image.seek(frame);image.load()
+    else:
+        require(sealed.get('full_pillow_decode') is True and sealed.get('displayable') is True and sealed.get('status')=='decoded_verified','unsealed image decode')
+        require(sealed.get('format')==fmt and (sealed.get('width'),sealed.get('height'))==(w,h),'sealed image dimensions')
+        # SHA is verified by the byte reader exactly once, before invoking this function.
+    return dict(width=w,height=h)
+
+def metadata(a):
+    return dict(width=a['width'],height=a['height'])
+def values(a):
+    from candidate import encode
+    return (a['sha256'],a['destination'],a['format'],a['bytes'],a['width'],a['height'],1,encode(metadata(a)))

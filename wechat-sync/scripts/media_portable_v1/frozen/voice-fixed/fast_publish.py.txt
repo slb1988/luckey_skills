@@ -1,0 +1,325 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Real-schema publisher integration. Default CLI is production read-only prepare.
+Isolated rehearsal uses real SyncEngine feeds, never fast_source_contract.
+Production lifecycle entry is production_deploy.py; legacy CLI remains non-authorizing.
+"""
+import argparse, contextlib, time, uuid
+from production_fast_core import *
+from collector_protocol import token as source_token, budget as dynamic_budget
+from generation_plan import COLS, EXTENSIONS, getrow, valid
+from generation_versions import alias_record, canonical_after as base_canonical_after, prior_alias, reconstruct, sha, packed
+from generation_safety import media_check
+from production_row_contract import validate_row
+TABLES=[
+ 'CREATE TABLE production_outbox_round(round_nonce TEXT,job TEXT,PRIMARY KEY(round_nonce,job))',
+ 'CREATE TABLE production_round_receipts(round_nonce TEXT PRIMARY KEY,receipt_sha TEXT UNIQUE,batch_serial INTEGER UNIQUE)',
+ 'CREATE TABLE production_checkpoint(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL)',
+ 'CREATE TABLE production_batches(serial INTEGER PRIMARY KEY,receipt TEXT NOT NULL)',
+ 'CREATE TABLE production_outbox(job TEXT PRIMARY KEY,identity TEXT NOT NULL,snapshot_sha TEXT NOT NULL,kind INTEGER NOT NULL,state TEXT NOT NULL,receipt TEXT)',
+ 'CREATE INDEX production_server ON messages(conversation,server_id)',
+ 'CREATE INDEX production_conversation ON messages(conversation)']
+
+def target_token(t):
+    r=t.execute('SELECT receipt FROM production_batches ORDER BY serial DESC LIMIT 1').fetchone()
+    return strict(r[0]) if r else None
+
+def source_state(s,ledger):
+    tok=source_token(s); ledger.reconcile(tok)
+    require(tok is not None,'collector has no witnessed committed transaction')
+    w=s.execute('SELECT lineage,epoch,revision FROM production_witness WHERE id=1').fetchone()
+    require(tuple(w)==(tok['lineage'],tok['epoch'],tok['revision']),'source witness/receipt drift')
+    high=s.execute('SELECT coalesce(max(sequence),0) FROM changes').fetchone()[0]
+    row=s.execute('SELECT * FROM changes WHERE sequence=?',(high,)).fetchone()
+    require(high==tok['high'] and (digest(tuple(row)) if row else None)==tok['anchor'],'source head/receipt drift')
+    return dict(token=tok,schema=digest(schema(s)),sources=[tuple(r) for r in s.execute('SELECT * FROM sources ORDER BY source')])
+
+def checked_alias(t,rec,prior):
+    version=t.execute('SELECT snapshot_json FROM generation_versions_v2 WHERE canonical_identity=? AND canonical_sha=?',rec[1:3]).fetchone()
+    if version is None:t.execute('INSERT INTO generation_versions_v2 VALUES(?,?,NULL)',rec[1:3])
+    if prior is not None and prior[4]!=rec[4]:
+        hist=t.execute('SELECT * FROM generation_alias_history_v2 WHERE native_identity=? AND native_sha=?',(prior[0],prior[4])).fetchone()
+        if hist is not None:
+            require(tuple(hist)==tuple(prior),'alias history conflict'); reconstruct(t,hist)
+        else:t.execute('INSERT INTO generation_alias_history_v2 VALUES(?,?,?,?,?)',prior)
+    if prior is None:t.execute('INSERT INTO generation_aliases_v2 VALUES(?,?,?,?,?)',rec)
+    elif prior[4]!=rec[4]:t.execute('UPDATE generation_aliases_v2 SET canonical_identity=?,canonical_sha=?,delta_json=?,native_sha=? WHERE native_identity=?',(*rec[1:],rec[0]))
+    reconstruct(t,rec if prior is None or prior[4]!=rec[4] else prior)
+    if prior is not None: reconstruct(t,prior)
+
+
+# Frozen one-round authorization; no generic sender/type exception or CLI bypass.
+RECALL_MANIFEST = strict('{"entries":[{"canonical_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6248],"conversation":"58295798138@chatroom","create_time":1796752523,"event_sha":"BUSINESS_SHA_REBIND","native_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6248],"new_native_sha":"BUSINESS_SHA_REBIND","old_canonical_sha":"BUSINESS_SHA_REBIND","old_native_sha":"BUSINESS_SHA_REBIND","sequence":2032489,"server_id":7111265866655217843},{"canonical_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6247],"conversation":"58295798138@chatroom","create_time":1796752520,"event_sha":"BUSINESS_SHA_REBIND","native_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6247],"new_native_sha":"BUSINESS_SHA_REBIND","old_canonical_sha":"BUSINESS_SHA_REBIND","old_native_sha":"BUSINESS_SHA_REBIND","sequence":2032490,"server_id":1398880114555337813},{"canonical_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6246],"conversation":"58295798138@chatroom","create_time":1796752505,"event_sha":"BUSINESS_SHA_REBIND","native_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6246],"new_native_sha":"BUSINESS_SHA_REBIND","old_canonical_sha":"BUSINESS_SHA_REBIND","old_native_sha":"BUSINESS_SHA_REBIND","sequence":2032491,"server_id":3431890824733251273},{"canonical_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6245],"conversation":"58295798138@chatroom","create_time":1796752500,"event_sha":"BUSINESS_SHA_REBIND","native_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6245],"new_native_sha":"BUSINESS_SHA_REBIND","old_canonical_sha":"BUSINESS_SHA_REBIND","old_native_sha":"BUSINESS_SHA_REBIND","sequence":2032492,"server_id":5544755781299317870},{"canonical_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6241],"conversation":"58295798138@chatroom","create_time":1796752472,"event_sha":"BUSINESS_SHA_REBIND","native_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6241],"new_native_sha":"BUSINESS_SHA_REBIND","old_canonical_sha":"BUSINESS_SHA_REBIND","old_native_sha":"BUSINESS_SHA_REBIND","sequence":2032493,"server_id":8944487026830085774},{"canonical_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6258],"conversation":"58295798138@chatroom","create_time":1796753339,"event_sha":"BUSINESS_SHA_REBIND","native_identity":["message/message_0.db","BUSINESS_SHA_REBIND","Msg_026dd68852ae90180ff18d690fd813a3",6258],"new_native_sha":"BUSINESS_SHA_REBIND","old_canonical_sha":"BUSINESS_SHA_REBIND","old_native_sha":"BUSINESS_SHA_REBIND","sequence":2043147,"server_id":1674986739935761459}],"purpose":"one-round-five-recall-revisions","source_head":{"anchor":"BUSINESS_SHA_REBIND","epoch":0,"high":2082896,"lineage":"af5110b51d6b4bdfb558ea35d1a18a1f","nonce":"6d297de50fcf4b609592f6e2a3e1d49f","revision":1110556,"serial":5061},"target_checkpoint":"BUSINESS_SHA_REBIND","target_high":2031857}')
+RECALL_MANIFEST_SHA = 'BUSINESS_SHA_REBIND'
+
+def recall_authorized(t,r,old,prior,event,head):
+    require(digest(RECALL_MANIFEST)==RECALL_MANIFEST_SHA,'recall manifest drift')
+    if event is None or head is None or old is None or prior is None:return False
+    if head!=RECALL_MANIFEST['source_head']:return False
+    grants=[x for x in RECALL_MANIFEST['entries'] if x['sequence']==event[0]]
+    if len(grants)!=1:return False
+    g=grants[0];previous=reconstruct(t,prior)
+    require(event[2]=='update' and digest(event)==g['event_sha'],'recall event drift')
+    require(list(r[:4])==g['native_identity'] and list(old[:4])==g['canonical_identity'],'recall identity drift')
+    require(sha(old)==g['old_canonical_sha'] and sha(previous)==g['old_native_sha'] and sha(r)==g['new_native_sha'],'recall snapshot drift')
+    require(all(old[i]==previous[i]==r[i] for i in (0,2,3,4,5,7,13,14)),'recall immutable drift')
+    require((r[4],r[5],r[7])==(g['server_id'],g['conversation'],g['create_time']),'recall semantic identity drift')
+    require(r[6]=='' and r[8]==10000 and r[13]==0 and any(x in (r[9] or '') for x in ('撤回','revokemsg','revoke')),'not authorized recall representation')
+    return True
+
+def canonical_after(action,native,old,pk):
+    value=list(base_canonical_after(action,native,old,pk))
+    if action=='revise':
+        for i in (6,8):value[i]=native[i]
+    return tuple(value)
+
+def resolve(t,s,r,event=None,head=None):
+    r=tuple(r); validate_row(r); live=list(r);live[13]=0;valid(live)
+    require(type(r[13]) is int and r[13] in (0,1),'invalid tombstone')
+    canonical=dict(t.execute('SELECT * FROM sources'))
+    require(r[0] in canonical,'unknown shard')
+    hits=s.execute('SELECT m.source,m.generation,m.table_name,m.local_id FROM messages m JOIN sources s USING(source,generation) WHERE conversation=? AND server_id=?',(r[5],r[4])).fetchall()
+    require([tuple(h) for h in hits]==[r[:4]],'ambiguous source semantic identity')
+    hits=t.execute('SELECT * FROM messages WHERE conversation=? AND server_id=?',(r[5],r[4])).fetchall()
+    require(len(hits)<=1,'ambiguous target semantic identity')
+    old=tuple(hits[0]) if hits else None
+    prior=prior_alias(t,packed(r[:4])); pk=old[:4] if old else (r[0],canonical[r[0]],r[2],r[3])
+    require(not prior or (old and strict(prior[1])==list(pk)),'alias remap')
+    recall=recall_authorized(t,r,old,prior,event,head) if old and old[4:9]!=r[4:9] else False
+    require(not old or ((old[0],old[2],old[3])==(r[0],r[2],r[3]) and (old[4:9]==r[4:9] or recall)),'identity/sender/time/type drift')
+    require(old is not None or getrow(t,pk) is None,'PK collision')
+    require(not r[13] or old is not None,'unpublished tombstone')
+    if prior:require(reconstruct(t,prior)[4:9]==r[4:9] or recall,'prior native identity drift')
+    action='preserve' if old and (r[13] or old[4:11]==r[4:11]) else ('revise' if old else 'add')
+    return action,old,pk,prior
+
+def transaction_begin(t,ledger,kind):
+    tok=target_token(t);serial,lineage=ledger.reconcile(tok)
+    b=budget(t,ROOT,growth=3*1024**3) if kind=='baseline' else dynamic_budget(t,ROOT);require(b['permitted'],'target disk budget')
+    t.execute('PRAGMA max_page_count='+str(b['max_pages']))
+    p=ledger.append('PREPARE',serial=serial+1,nonce=uuid.uuid4().hex,prior=tok)
+    return dict(lineage=lineage,serial=p['serial'],nonce=p['nonce'],kind=kind)
+
+def commit(t,ledger,receipt,fault):
+    require(dynamic_budget(t,ROOT)['permitted'],'target precommit budget')
+    t.execute('INSERT INTO production_batches VALUES(?,?)',(receipt['serial'],encode(receipt)))
+    if receipt.get('kind')=='delta':
+        t.execute('INSERT INTO production_round_receipts VALUES(?,?,?)',(receipt['nonce'],digest(receipt),receipt['serial']))
+    if fault=='before_commit':raise RuntimeError('injected before_commit')
+    t.commit()
+    if fault=='after_commit':raise RuntimeError('injected after_commit')
+    ledger.append('COMMIT',serial=receipt['serial'],nonce=receipt['nonce'],token=receipt)
+
+@contextlib.contextmanager
+def rehearsal(root):
+    root=isolated(root)
+    with held_locks([root/'update.lock',root/'worker.lock']):
+        s=ro(root/'source.sqlite');m=ro(root/'data/chat.sqlite')
+        t=sqlite3.connect(path_ok(root/'target.sqlite').as_uri()+'?mode=rw',uri=True)
+        try:
+            t.execute('PRAGMA synchronous=FULL');t.execute('PRAGMA cache_spill=OFF');t.execute('PRAGMA temp_store=MEMORY')
+            require(t.execute('PRAGMA journal_mode').fetchone()[0]=='delete','target DELETE required')
+            t.create_function('production_publish',0,lambda:1)
+            s.execute('BEGIN');m.execute('BEGIN');t.execute('BEGIN IMMEDIATE')
+            yield root,s,t,m,Ledger(root/'collector.ledger'),Ledger(root/'publish.ledger')
+        finally:s.close();m.close();t.close()
+
+def initialize_baseline(root,session=None):
+    """One source snapshot fixes H BEFORE full audit; production uses the held lifecycle session."""
+    with (session or rehearsal)(root) as (root,s,t,m,sl,tl):
+        state=source_state(s,sl)  # first read establishes S/H
+        from generation_safety import validate_schema
+        profile=strict((ROOT/'collector/generation-profile.json').read_text())
+        validate_schema(t,profile['target_schema'],True)
+        require(not t.execute("SELECT 1 FROM sqlite_master WHERE name='production_checkpoint'").fetchone(),'baseline already exists')
+        require(set(dict(state['sources']))==set(dict(t.execute('SELECT * FROM sources'))),'source scope drift')
+        for name,sql in EXTENSIONS.items():
+            old=t.execute('SELECT sql FROM sqlite_master WHERE name=?',(name,)).fetchone()
+            if old:require(old[0]==sql,'version extension drift')
+            else:t.execute(sql)
+        for sql in TABLES:t.execute(sql)
+        from production_deploy import install_target_gates
+        install_target_gates(t)
+        # Migration receipt is separate from data receipt; incomplete setup fails closed.
+        tl.create(uuid.uuid4().hex)
+        receipt=transaction_begin(t,tl,'baseline');count=0
+        for r in s.execute('SELECT m.* FROM messages m JOIN sources s USING(source,generation)'):
+            action,old,pk,prior=resolve(t,s,r)
+            require(action=='preserve','baseline needs existing full reconciliation')
+            checked_alias(t,alias_record(tuple(r),old),prior);count+=1
+            if count%10000==0: print(encode({'stage':'baseline','rows':count}),flush=True)
+        for r in t.execute('SELECT * FROM messages'):valid(r);validate_row(r)
+        for rec in t.execute('SELECT * FROM generation_aliases_v2 UNION ALL SELECT * FROM generation_alias_history_v2'):reconstruct(t,rec)
+        for r in s.execute('SELECT * FROM contacts'):
+            require(tuple(r)==t.execute('SELECT * FROM contacts WHERE username=?',(r[0],)).fetchone(),'contacts not reconciled')
+        cp=dict(source=state,last=state['token']['high'],anchor=state['token']['anchor'],target_schema=digest(schema(t)),media_schema=digest(schema(m)),static_sha=hashlib.sha256((root/'inline_voice_links.js').read_bytes()).hexdigest(),source_inode=[Path(s.execute('PRAGMA database_list').fetchone()[2]).stat().st_dev,Path(s.execute('PRAGMA database_list').fetchone()[2]).stat().st_ino],target_inode=[Path(t.execute('PRAGMA database_list').fetchone()[2]).stat().st_dev,Path(t.execute('PRAGMA database_list').fetchone()[2]).stat().st_ino])
+        t.execute('INSERT INTO production_checkpoint VALUES(1,?)',(encode(cp),))
+        receipt.update(high=cp['last'],checkpoint=digest(cp),rows=count)
+        commit(t,tl,receipt,None)
+        return dict(high=cp['last'],rows=count,same_snapshot=True)
+
+# Pages are resource limits, never a total backlog limit.
+PAGE_EVENTS=1000
+EVENT_BYTES=4*1024**2
+PAGE_BYTES=16*1024**2
+
+def event_page(s,last,head):
+    page=[];total=0;cursor=last
+    # Length is checked before materializing the potentially hostile TEXT value.
+    for seq,n in s.execute('SELECT sequence,length(CAST(payload_json AS BLOB)) FROM changes WHERE sequence>? AND sequence<=? ORDER BY sequence LIMIT ?', (last,head,PAGE_EVENTS)):
+        require(seq==cursor+1,'event gap')
+        require(type(n) is int and 0<n<=EVENT_BYTES,'event size bound')
+        if page and total+n>PAGE_BYTES:break
+        row=tuple(s.execute('SELECT * FROM changes WHERE sequence=?',(seq,)).fetchone())
+        page.append(row);total+=n;cursor=seq
+    require(page or last==head,'event gap')
+    return page,total
+
+def native_event(s,t,event,sources):
+    seq,observed,op,source,gen,table,local,text=event
+    ident=(source,gen,table,local)
+    require(op in ('insert','update','restore','delete') and sources.get(source)==gen,'event operation/generation')
+    payload=strict(text);require(type(payload) is dict,'event payload type')
+    prior=prior_alias(t,packed(ident))
+    # first_seen is immutable in the pinned SyncEngine UPSERT; never use its
+    # current content/deleted/updated_at to represent an earlier page.
+    current=s.execute('SELECT first_seen FROM messages WHERE source=? AND generation=? AND table_name=? AND local_id=?',ident).fetchone()
+    require(current is not None,'missing source identity')
+    if op=='delete':
+        require(set(payload)=={'local_id'} and type(payload['local_id']) is int and payload['local_id']==local,'delete payload')
+        require(prior is not None,'delete lacks published native version')
+        r=list(reconstruct(t,prior));require(not r[13],'duplicate deletion');r[13]=1;r[15]=observed
+    else:
+        keys={'source','generation','table_name','local_id','server_id','conversation','sender','create_time','message_type','content','decode_status','raw'}
+        require(set(payload)==keys,'unsupported event payload')
+        require(type(payload['local_id']) is int and tuple(payload[k] for k in COLS[:4])==ident,'payload identity')
+        raw=encode(payload['raw'])
+        r=[*ident,*[payload[k] for k in COLS[4:11]],raw,hashlib.sha256(raw.encode()).hexdigest(),0,current[0],observed]
+        require((op=='insert')==(prior is None),'native event predecessor')
+        if prior:require(bool(reconstruct(t,prior)[13])==(op=='restore'),'native restore predecessor')
+    require(r[14]==current[0],'first_seen drift');validate_row(r)
+    return tuple(r)
+
+def media_revision_guard(m,static):
+    # One legacy voice/static verification per frozen round, not per page.
+    text=static.read_text();prefix='window.INLINE_VOICE_LINKS = '
+    require(text.startswith(prefix),'static format')
+    links=strict(text[len(prefix):].strip().removesuffix(';'))
+    require(type(links) is list,'static links')
+    voice=set();semantic=set();static_ids=set();static_semantic=set()
+    for key, in m.execute('SELECT message_key FROM voice_links'):
+        k=strict(key);require(type(k) is list and len(k)==4,'voice key')
+        voice.add(tuple(map(str,k)))
+        row=m.execute('SELECT conversation,server_id FROM messages WHERE source=? AND generation=? AND table_name=? AND local_id=?',k).fetchone()
+        require(row is not None,'unresolvable voice association');semantic.add(tuple(map(str,row)))
+    for link in links:
+        row=link.get('message',{});require(all(k in row for k in COLS[:4]),'static identity')
+        static_ids.add(tuple(str(row[k]) for k in COLS[:4]));static_semantic.add((str(row.get('conversation')),str(row.get('server_id'))))
+    def check(r,pk):
+        sem=(str(r[5]),str(r[4]))
+        require(sem not in semantic,'revision has voice association in another generation')
+        require(sem not in static_semantic,'revision has static media association')
+        for key in (pk,r[:4]):
+            require(tuple(map(str,key)) not in voice|static_ids,'revision has voice/static association')
+            require(not m.execute('SELECT 1 FROM message_media WHERE source=? AND generation=? AND table_name=? AND local_id=? LIMIT 1',key).fetchone(),'revision has DB media association')
+        require(not m.execute('SELECT 1 FROM messages m JOIN message_media mm USING(source,generation,table_name,local_id) WHERE m.conversation=? AND m.server_id=? LIMIT 1',(r[5],r[4])).fetchone(),'revision has DB media association in another generation')
+    return check
+
+def publish_delta(root,fault=None,session=None):
+    with (session or rehearsal)(root) as (root,s,t,m,sl,tl):
+        tl.reconcile(target_token(t));state=source_state(s,sl)
+        r=t.execute('SELECT value FROM production_checkpoint WHERE id=1').fetchone();require(r is not None,'missing baseline')
+        cp=strict(r[0]);require(target_token(t)['checkpoint']==digest(cp),'checkpoint receipt mismatch');old=cp['source']['token'];now=state['token']
+        if 'media_release' in cp:
+            from media_lifecycle import pins, deploy
+            from importer import token as media_token
+            require(cp['media_release']['pins']==pins(),'media release code drift')
+            Ledger(deploy.LEDGERS/'media.ledger').reconcile(media_token(m,True))
+            require(cp['media_token']==media_token(m,True),'pending media saga')
+        require(state['schema']==cp['source']['schema'] and state['sources']==[tuple(x) for x in cp['source']['sources']],'source schema/vector drift')
+        require(now['lineage']==old['lineage'] and now['epoch']==old['epoch'] and now['revision']>=old['revision'],'lineage/epoch rollback')
+        require(digest(schema(t))==cp['target_schema'] and digest(schema(m))==cp['media_schema'],'target/media schema drift')
+        require(cp['target_inode']==[Path(t.execute('PRAGMA database_list').fetchone()[2]).stat().st_dev,Path(t.execute('PRAGMA database_list').fetchone()[2]).stat().st_ino],'target inode drift')
+        require(cp['source_inode']==[Path(s.execute('PRAGMA database_list').fetchone()[2]).stat().st_dev,Path(s.execute('PRAGMA database_list').fetchone()[2]).stat().st_ino],'source inode drift')
+        require(hashlib.sha256((root/'inline_voice_links.js').read_bytes()).hexdigest()==cp['static_sha'],'static media drift')
+        high=now['high'];last=cp['last'];require(0<=high-last,'event rollback')
+        row=s.execute('SELECT * FROM changes WHERE sequence=?',(last,)).fetchone()
+        require((digest(tuple(row)) if row else None)==cp['anchor'],'anchor drift')
+        round_info=cp.get('page_round')
+        if round_info and last<round_info['head']['high']:
+            require(now==round_info['head'],'unfinished round source head drift')
+        else:round_info=dict(head=now,start=last)
+        contacts=[];contact_bytes=0
+        for r in s.execute('SELECT * FROM contacts'):
+            prev=t.execute('SELECT * FROM contacts WHERE username=?',(r[0],)).fetchone()
+            if tuple(r)!=prev:
+                contact_bytes+=len(encode(tuple(r)).encode());require(contact_bytes<=PAGE_BYTES,'contact byte bound')
+                contacts.append((tuple(r),prev))
+        if high==last and not contacts:return dict(changed=False,events=0,full_scan=False,pages=0)
+        guard=media_revision_guard(m,root/'inline_voice_links.js')
+        events=0;pages=0;initial=last;totals=dict(add=0,revise=0,preserve=0)
+        while last<high or (contacts and pages==0):
+            page,page_bytes=event_page(s,last,high)
+            end=last;anchor=cp['anchor'];combined_bytes=0
+            receipt=transaction_begin(t,tl,'delta');adds={};counts=dict(add=0,revise=0,preserve=0)
+            for event in page:
+                r=native_event(s,t,event,dict(state['sources']))
+                row_bytes=len(encode(r).encode());require(row_bytes<=EVENT_BYTES,'row size bound')
+                next_bytes=combined_bytes+len(event[-1].encode())+row_bytes
+                if end>last and next_bytes>32*1024**2:break
+                require(next_bytes<=32*1024**2,'single event/row bound')
+                combined_bytes=next_bytes;end=event[0];anchor=digest(event)
+                action,oldrow,pk,prior=resolve(t,s,r,event,now);counts[action]+=1
+                if action=='revise':guard(r,pk)
+                after=canonical_after(action,r,oldrow,pk)
+                if action=='add':
+                    t.execute('INSERT INTO messages VALUES('+','.join('?'*16)+')',after)
+                    a=adds.setdefault(r[5],[0,r[7],r[7]]);a[0]+=1;a[1]=min(a[1],r[7]);a[2]=max(a[2],r[7])
+                elif action=='revise':
+                    t.execute('INSERT INTO archive_revisions(old_row_json) VALUES(?)',(packed(dict(zip(COLS,oldrow))),))
+                    t.execute('UPDATE messages SET sender=?,message_type=?,content=?,decode_status=?,raw_json=?,fingerprint=?,updated_at=? WHERE source=? AND generation=? AND table_name=? AND local_id=?',(*[r[i] for i in (6,8,9,10,11,12,15)],*pk))
+                checked_alias(t,alias_record(r,after),prior)
+                if not r[13] and ((r[8]&0xffffffff) in (3,34,43,62) or r[8]==((6<<32)|49)):
+                    values=(sha([after[:4],sha(after),r[8]]),packed(after[:4]),sha(after),r[8])
+                    prev=t.execute('SELECT job,identity,snapshot_sha,kind FROM production_outbox WHERE job=?',(values[0],)).fetchone()
+                    require(prev is None or prev==values,'outbox conflict')
+                    if prev is None:t.execute("INSERT INTO production_outbox VALUES(?,?,?,?,'waiting_authorization',NULL)",values)
+                    t.execute('INSERT OR IGNORE INTO production_outbox_round VALUES(?,?)',(receipt['nonce'],values[0]))
+            for peer,(n,lo,hi) in adds.items():
+                existing=t.execute('SELECT rowid FROM conversation_summary WHERE conversation=?',(peer,)).fetchall()
+                require(len(existing)<=1,'ambiguous conversation summary')
+                if existing:
+                    t.execute('UPDATE conversation_summary SET message_count=message_count+?,first_time=min(first_time,?),last_time=max(last_time,?) WHERE rowid=?',(n,lo,hi,existing[0][0]))
+                else:
+                    name=t.execute('SELECT display_name FROM contacts WHERE username=?',(peer,)).fetchone()
+                    t.execute('INSERT INTO conversation_summary VALUES(?,?,?,?,?)',(peer,name[0] if name and name[0] is not None else peer,n,lo,hi))
+            if end==high:
+                for r,prev in contacts:
+                    if prev:t.execute('INSERT INTO archive_contact_revisions(old_row_json) VALUES(?)',(packed(dict(zip(('username','display_name','nickname','remark'),prev))),))
+                    t.execute('INSERT INTO contacts VALUES(?,?,?,?) ON CONFLICT(username) DO UPDATE SET display_name=excluded.display_name,nickname=excluded.nickname,remark=excluded.remark',r)
+                    t.execute('UPDATE conversation_summary SET conversation_name=? WHERE conversation=?',(r[1] if r[1] is not None else r[0],r[0]))
+            cp.update(source=state,last=end,anchor=anchor,page_round=round_info)
+            t.execute('UPDATE production_checkpoint SET value=? WHERE id=1',(encode(cp),))
+            receipt.update(high=end,low=last,checkpoint=digest(cp),events=end-last,counts=counts,source_head=now,round_start=round_info['start'],previous_receipt=digest(target_token(t)))
+            commit(t,tl,receipt,fault if not callable(fault) else fault(pages+1))
+            pages+=1;events+=end-last;last=end
+            for key in totals:totals[key]+=counts[key]
+            print(encode(dict(stage='page_committed',last=last,head=high,pages=pages,events=events,serial=receipt['serial'])),flush=True)
+            if last<high:t.execute('BEGIN IMMEDIATE')
+        return dict(changed=True,events=events,pages=pages,start=initial,last=last,head=high,full_scan=False,state='head_committed',counts=totals)
+
+
+def prepare():
+    environment()
+    with held_locks([ROOT/'runtime/update.lock',WORKER]):
+        report={'mode':'prepare','production_apply_enabled':False,'blockers':['legacy target/media writers not fenced','production migration and baseline not approved','collector wrapper not deployed','media WAL budget/receipt migration requires review']}
+        for name,p in [('source',ROOT/'collector/accounts/ACCOUNT_REBIND/messages.sqlite3'),('target',ROOT/'data/all-current-messages.sqlite3'),('media',ROOT/'data/chat.sqlite')]:
+            d=ro(p)
+            try:
+                d.execute('BEGIN'); report[name]={'schema_sha':digest(schema(d)),'journal':d.execute('PRAGMA journal_mode').fetchone()[0],'budget':budget(d,ROOT,backup=True)}
+                if name=='source':report[name]['high']=d.execute('SELECT coalesce(max(sequence),0) FROM changes').fetchone()[0]
+            finally:d.close()
+        return report
+if __name__=='__main__':
+    ap=argparse.ArgumentParser();ap.add_argument('--mode',choices=['prepare','reviewed-apply'],default='prepare');a=ap.parse_args()
+    require(a.mode=='prepare','reviewed production apply is not released; no bypass flag')
+    print(encode(prepare()))

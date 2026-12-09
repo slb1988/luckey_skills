@@ -1,0 +1,55 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Explicit exact legacy-round enqueue. No body/index/file reads, no implicit import."""
+import time,math,tempfile
+from production_fast_core import *
+from generation_versions import sha,packed
+from media_lifecycle import deploy,cp_read,pins
+from importer import token
+from receipt_inventory import extract
+
+def enqueue(root,request,grant):
+    root=release_root(root)
+    require(type(request) is dict and set(request)=={'receipt_shas','canonical','snapshot_sha'},'exact enqueue request')
+    require(grant.get('purpose')=='media-enqueue' and grant.get('request_sha')==digest(request),'enqueue authorization mismatch')
+    require(type(grant.get('expires')) in (int,float) and math.isfinite(grant['expires']) and 0<grant['expires']-time.time()<=86400,'enqueue grant expired')
+    with deploy.session(root) as (_,s,t,m,sl,tl):
+        cp=cp_read(t)
+        require(cp['source']['schema']==digest(schema(s)) and cp['target_schema']==digest(schema(t)) and cp['media_schema']==digest(schema(m)),'schema drift')
+        Ledger(deploy.LEDGERS/'media.ledger').reconcile(token(m,True))
+        require(cp['media_token']==token(m,True),'pending media saga')
+        require(cp.get('media_release',{}).get('enabled') and cp['media_release']['pins']==pins(),'release disabled/drift')
+        # Data spool, bounded cache/pages by available disk, not a round/event cap.
+        spool_parent=path_ok(root/'runtime')
+        row=None;matches=0
+        def on_item(value):
+            nonlocal row,matches
+            if value['category']=='media':
+                r=value['item']
+                if r['canonical']==request['canonical'] and r['snapshot_sha']==request['snapshot_sha']:
+                    matches+=1
+                    if matches==1:row=r
+        with tempfile.TemporaryDirectory(prefix='enqueue-',dir=spool_parent) as temp:
+            os.chmod(temp,0o700)
+            db=sqlite3.connect(Path(temp)/'dedup.sqlite')
+            try:
+                db.execute('PRAGMA cache_size=-4096');db.execute('PRAGMA temp_store=MEMORY')
+                db.execute('PRAGMA journal_mode=DELETE')
+                page=db.execute('PRAGMA page_size').fetchone()[0]
+                available=shutil.disk_usage(spool_parent).free-RESERVE
+                require(available>=2*page,'spool disk reserve')
+                # Allow both database and rollback journal within free-space budget.
+                db.execute('PRAGMA max_page_count='+str(available//(2*page)))
+                inventory=extract(s,t,request['receipt_shas'],sl,tl,spool=db,emit=on_item,page_size=1000)
+                require(inventory['complete'],'unknown kind49 requires exact evidence')
+                require(matches==1,'exact known media candidate missing/ambiguous')
+            finally:db.close()
+        values=(sha([row['canonical'],row['snapshot_sha'],row['kind']]),packed(row['canonical']),row['snapshot_sha'],row['kind'])
+        old=t.execute('SELECT job,identity,snapshot_sha,kind FROM production_outbox WHERE job=?',(values[0],)).fetchone()
+        require(old is None or tuple(old)==values,'job collision')
+        if old:return dict(state='already_enqueued',job=values[0])
+        from fast_publish import transaction_begin,commit
+        receipt=transaction_begin(t,tl,'media_enqueue')
+        receipt.update(request_sha=digest(request),receipt_shas=request['receipt_shas'],job=values[0],checkpoint=digest(cp))
+        t.execute("INSERT INTO production_outbox VALUES(?,?,?,?,'waiting_authorization',NULL)",values)
+        commit(t,tl,receipt,None)
+        return dict(state='enqueued',job=values[0],body_read=False,media_restored=False)

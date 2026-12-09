@@ -1,0 +1,165 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Frozen lifecycle backups and restartable pristine rollback (no import writes).
+Same-user rewriting code plus all trust anchors is not an authentication boundary.
+"""
+import tempfile
+from production_fast_core import *
+
+ROLES=('source','target','media')
+
+@contextlib.contextmanager
+def pinned(path):
+    """Walk every component with NOFOLLOW; retain the exact regular file fd."""
+    path=Path(path).absolute(); parents=[]; fd=None
+    try:
+        parent=os.open('/',os.O_RDONLY|os.O_DIRECTORY);parents.append(parent)
+        for part in path.parts[1:-1]:
+            parent=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent);parents.append(parent)
+        fd=os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=parent)
+        st=os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink==1,'unsafe backup/record')
+        yield fd,st
+        now=os.stat(path.name,dir_fd=parent,follow_symlinks=False)
+        require(identity(now)==identity(st) and identity(os.fstat(fd))==identity(st),'file changed while pinned')
+        require(path.resolve(strict=True)==path and identity(path.stat())==identity(st),'path replacement')
+    finally:
+        if fd is not None:os.close(fd)
+        for d in reversed(parents):os.close(d)
+
+def identity(st):
+    return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_nlink)
+
+def stream(fd,out=None):
+    h=hashlib.sha256();os.lseek(fd,0,0)
+    while True:
+        b=os.read(fd,1024*1024)
+        if not b:break
+        h.update(b)
+        if out:out.write(b)
+    return h.hexdigest()
+
+def record(path):
+    with pinned(path) as (fd,st):
+        return dict(path=str(path),size=st.st_size,sha256=stream(fd),device=st.st_dev,inode=st.st_ino)
+
+def read_json(path):
+    with pinned(path) as (fd,st):
+        require(st.st_size<1024*1024,'oversize lifecycle record')
+        with os.fdopen(os.dup(fd),'r') as f:return strict(f.read())
+
+def save(path,value):
+    # Atomic replacement makes interrupted journal creation either absent or complete.
+    tmp=path.with_name(path.name+'.tmp-'+os.urandom(8).hex())
+    with private_open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL) as f:
+        f.write((encode(value)+'\n').encode());f.flush();os.fsync(f.fileno())
+    os.replace(tmp,path);fsync_dir(path.parent)
+
+def freeze(evidence,paths):
+    life=os.urandom(32).hex()
+    manifest=dict(protocol=2,lifecycle=life,backups=[dict(role=n,target=str(p),**record(evidence/(n+'-before.sqlite'))) for p,n in paths])
+    path=evidence/'before-manifest.json'
+    require(not path.exists(),'existing backup manifest');save(path,manifest)
+    return dict(protocol=2,lifecycle=life,evidence=str(evidence),manifest_sha256=digest(manifest),purpose='initialization_intent')
+
+def logical(d):
+    # Rollback-only digest; never used by incremental/no-op hot path.
+    h=hashlib.sha256()
+    for line in d.iterdump():h.update(line.encode());h.update(b'\n')
+    return h.hexdigest()
+
+@contextlib.contextmanager
+def authenticated(manifest,paths,work):
+    """Copy from verified fds to private snapshots; retain SQLite read transactions.
+Frozen backups must be self-contained. Live DB/WAL reads use SQLite backup elsewhere.
+The bytes restored are those hashed, never a later reopen of the evidence pathname.
+"""
+    require([x['role'] for x in manifest['backups']]==list(ROLES),'backup roles')
+    dbs=[]
+    try:
+        for item,(target,role) in zip(manifest['backups'],paths):
+            require(item['target']==str(target),'backup target identity')
+            p=Path(item['path'])
+            require(p.name==role+'-before.sqlite','backup role/path mismatch')
+            for suffix in ('-wal','-shm','-journal'):
+                require(not os.path.lexists(str(p)+suffix),'frozen backup sidecar')
+            snap=work/(role+'-verified.sqlite')
+            with pinned(p) as (fd,st):
+                require((st.st_dev,st.st_ino,st.st_size)==(item['device'],item['inode'],item['size']),'backup identity mismatch')
+                with private_open(snap,os.O_WRONLY|os.O_CREAT|os.O_EXCL) as out:
+                    sha=stream(fd,out);out.flush();os.fsync(out.fileno())
+                require(sha==item['sha256'],'backup SHA mismatch')
+            d=ro(snap);dbs.append(d);d.execute('BEGIN')
+            require(d.execute('PRAGMA quick_check').fetchall()==[('ok',)],'backup integrity')
+        yield dbs
+    finally:
+        for d in dbs:d.close()
+
+def check_idle(ledgers,media_recovery=False):
+    require(media_recovery or not os.path.lexists(ledgers/'media-saga.json'),'media saga pending: explicit same-manifest recovery only')
+    require(not os.path.lexists(ledgers/'media-transition.json'),'media transition pending: explicit migration recovery only')
+    require(not os.path.lexists(ledgers/'rollback.json'),'rollback pending: resume rollback-pristine only')
+
+def rollback(api,evidence):
+    from collector_protocol import token
+    from fast_publish import target_token
+    from production_writer_gate import MARKER
+    finished=not os.path.lexists(MARKER)
+    intent=read_json(evidence/'rolled-back-intent.json' if finished else MARKER)
+    anchor=read_json(api.LEDGERS/'lifecycle.json')
+    require(intent==anchor and intent['protocol']==2 and intent['evidence']==str(evidence),'lifecycle binding mismatch')
+    manifest=read_json(evidence/'before-manifest.json')
+    require(digest(manifest)==intent['manifest_sha256'] and manifest['lifecycle']==intent['lifecycle'],'manifest binding mismatch')
+    paths=[(api.SOURCE,'source'),(api.TARGET,'target'),(api.MEDIA,'media')]
+    require(all(x['path']==str(evidence/(n+'-before.sqlite')) for x,(_,n) in zip(manifest['backups'],paths)),'manifest evidence paths')
+    needed=sum(p.stat().st_size*3 for p,_ in paths)+sum(x['size'] for x in manifest['backups'])+1024**3
+    require(shutil.disk_usage(api.ROOT).free-needed>=RESERVE,'rollback preservation budget')
+    work=Path(tempfile.mkdtemp(prefix='rollback-attempt-',dir=evidence));os.chmod(work,0o700)
+    with authenticated(manifest,paths,work) as backups:
+        before=[logical(d) for d in backups]
+        journal=api.LEDGERS/'rollback.json'
+        if journal.exists():
+            state=read_json(journal)
+            require(state['intent']==intent and state['before']==before,'rollback journal mismatch')
+        else:
+            require(not finished,'missing rollback completion journal')
+            s=ro(api.SOURCE);t=ro(api.TARGET)
+            try:
+                st=token(s);tt=target_token(t)
+                Ledger(api.LEDGERS/'collector.ledger').reconcile(st);Ledger(api.LEDGERS/'publish.ledger').reconcile(tt)
+                require(st['serial']==1 and tt['serial']==1 and tt['kind']=='baseline','post-initialization writes')
+            finally:s.close();t.close()
+            initialized=[]
+            for path,name in paths:
+                d=ro(path)
+                try:
+                    d.execute('BEGIN');initialized.append(logical(d));api.backup_one(d,work/(name+'-initialized.sqlite'))
+                finally:d.close()
+            state=dict(intent=intent,before=before,initialized=initialized,preservation=str(work))
+            save(journal,state)  # fsynced BEFORE the first destructive write
+        checkpoint('prepared')
+        # Preflight every current DB before any overwrite, also on crash resume.
+        for i,(path,name) in enumerate(paths):
+            d=ro(path)
+            try:require(logical(d) in ((before[i],) if finished else (before[i],state['initialized'][i])),'current DB changed during rollback')
+            finally:d.close()
+        # Detect evidence path changes during preservation as well as during copy.
+        # Even a later replacement cannot redirect the pinned private SQLite readers.
+        for item in manifest['backups']:
+            require(record(Path(item['path']))=={k:item[k] for k in ('path','size','sha256','device','inode')},'backup changed after authentication')
+        if finished:
+            return dict(state='pristine_initialization_rolled_back',ledgers_retained=True,skill_patch_must_be_reversed_before_collection=True)
+        for i,(path,name) in enumerate(paths):
+            d=api.writable(path)
+            try:backups[i].backup(d,pages=4096);require(logical(d)==before[i],'restored DB mismatch')
+            finally:d.close()
+            checkpoint(name)
+        # Keep rollback journal forever as terminal worker fence; legacy marker is
+        # removed only after all three DBs are proven restored. Reinit stays denied.
+        save(evidence/'rolled-back-intent.json',intent)
+        checkpoint('archived')
+        os.unlink(MARKER);fsync_dir(MARKER.parent)
+        checkpoint('finished')
+    return dict(state='pristine_initialization_rolled_back',ledgers_retained=True,skill_patch_must_be_reversed_before_collection=True)
+
+def checkpoint(role):
+    """Fault-injection seam; production is a no-op."""

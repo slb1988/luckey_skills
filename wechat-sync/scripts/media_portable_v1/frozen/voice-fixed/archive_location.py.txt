@@ -1,0 +1,19 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Fail closed if the designated external production volume is absent."""
+import os
+from pathlib import Path
+EXPECTED_ROOT = Path('/Volumes/Data/wechat-sync')
+VOLUME = Path('/Volumes/Data')
+def require_production_location(root):
+    root = Path(root)
+    if not os.path.ismount(VOLUME):
+        raise ValueError('Required /Volumes/Data volume is not mounted; no fallback')
+    if root != EXPECTED_ROOT or root.resolve(strict=True) != EXPECTED_ROOT:
+        raise ValueError('Production root must be /Volumes/Data/wechat-sync; no fallback')
+    if root.stat().st_dev != VOLUME.stat().st_dev:
+        raise ValueError('Production root is not on the required volume')
+    for name in ('data/all-current-messages.sqlite3', 'data/chat.sqlite'):
+        path = root/name
+        if not path.is_file() or path.resolve() != path:
+            raise ValueError('Missing or redirected production database')
+    return root

@@ -1,0 +1,151 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Fail-closed generation protocol v1. No collection or production writes on import."""
+import contextlib, fcntl, hashlib, json, os, shutil, sqlite3
+from pathlib import Path
+ROOT = Path(__file__).resolve().parent
+from archive_location import require_production_location
+require_production_location(ROOT)
+PYTHON = '/HOME_REBIND/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3'
+RESERVE = 10 * 1024**3
+COLLECTOR_SOURCE = ROOT/'collector/accounts/ACCOUNT_REBIND/messages.sqlite3'
+COLLECTOR_HOME = Path('/HOME_REBIND/Library/Application Support/WeChat-Export')
+ACTIVE_PROFILE = ROOT/'collector/generation-profile.json'
+COLS = 'source generation table_name local_id server_id conversation sender create_time message_type content decode_status raw_json fingerprint deleted first_seen updated_at'.split()
+EXTENSIONS = {
+ 'generation_aliases_v2': 'CREATE TABLE generation_aliases_v2 (native_identity TEXT PRIMARY KEY, canonical_identity TEXT NOT NULL, canonical_sha TEXT NOT NULL, delta_json TEXT NOT NULL, native_sha TEXT NOT NULL)',
+ 'generation_versions_v2': 'CREATE TABLE generation_versions_v2 (canonical_identity TEXT NOT NULL, canonical_sha TEXT NOT NULL, snapshot_json TEXT, PRIMARY KEY(canonical_identity,canonical_sha))',
+ 'generation_source_snapshots_v1': 'CREATE TABLE generation_source_snapshots_v1 (snapshot_sha TEXT PRIMARY KEY, source_path TEXT NOT NULL, sources_json TEXT NOT NULL, manifest_sha TEXT NOT NULL)',
+ 'generation_alias_history_v2': 'CREATE TABLE generation_alias_history_v2 (native_identity TEXT NOT NULL, canonical_identity TEXT NOT NULL, canonical_sha TEXT NOT NULL, delta_json TEXT NOT NULL, native_sha TEXT NOT NULL, PRIMARY KEY(native_identity,native_sha))',
+}
+# A live version is content-addressed, not a reference to an unversioned row.
+# BEFORE triggers freeze its full original value even for another SQL updater.
+for event in ('UPDATE','DELETE'):
+ name='generation_freeze_'+event.lower()+'_v2'
+ EXTENSIONS[name] = ('CREATE TRIGGER '+name+' BEFORE '+event+' ON messages BEGIN UPDATE generation_versions_v2 SET snapshot_json=json_array('+','.join("printf('%!.26g',OLD."+c+")" if c in ('first_seen','updated_at') else 'OLD.'+c for c in COLS)+') WHERE canonical_identity=json_array('+','.join('OLD.'+c for c in COLS[:4])+') AND snapshot_json IS NULL; END')
+def packed(x): return json.dumps(x, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+def sha(x): return hashlib.sha256(packed(x).encode()).hexdigest()
+def file_sha(p):
+ h=hashlib.sha256()
+ with Path(p).open('rb') as f:
+  for b in iter(lambda:f.read(1024*1024),b''): h.update(b)
+ return h.hexdigest()
+def connect(p, write=False):
+ d=sqlite3.connect(Path(p).resolve(strict=True).as_uri()+('?mode=rw' if write else '?mode=ro'),uri=True,timeout=5)
+ d.execute('PRAGMA trusted_schema=OFF'); d.execute('PRAGMA temp_store=MEMORY')
+ if not write: d.execute('PRAGMA query_only=ON')
+ return d
+@contextlib.contextmanager
+def lock(p):
+ if p.is_symlink(): raise ValueError('Symlink lock forbidden')
+ with p.open('a') as f:
+  os.chmod(p,0o600)
+  try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except BlockingIOError: raise ValueError('Concurrent owner: '+p.name) from None
+  yield f
+
+def schema(d): return [list(r) for r in d.execute('SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name')]
+def validate_schema(d, expected, extensions=False):
+ actual=schema(d); base=[]
+ for r in actual:
+  if extensions and r[1] in EXTENSIONS:
+   if r!=['trigger' if r[1].startswith('generation_freeze_') else 'table',r[1],EXTENSIONS[r[1]]]: raise ValueError('Extension schema drift')
+  else: base.append(r)
+ if base!=expected: raise ValueError('Unsupported schema, view, trigger or index drift')
+ for t,cols,pk in [('messages',COLS,COLS[:4]),('sources',['source','generation'],['source']),('contacts',['username','display_name','nickname','remark'],['username'])]:
+  info=d.execute('PRAGMA table_info('+t+')').fetchall()
+  if [r[1] for r in info]!=cols or [r[1] for r in sorted(info,key=lambda r:r[5]) if r[5]]!=pk: raise ValueError('Unsupported keys/columns')
+
+def logical(d, tables=None):
+ h=hashlib.sha256()
+ names=tables if tables is not None else [r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+ for name in names:
+  if not name.replace('_','').isalnum(): raise ValueError('Unsafe table name')
+  h.update(packed(name).encode())
+  # rowid order is stable across SQLite backup; deletions are never used here.
+  for r in d.execute('SELECT * FROM "'+name+'" ORDER BY rowid'):
+   b=packed(r).encode(); h.update(len(b).to_bytes(8,'big'));h.update(b)
+ return h.hexdigest()
+
+def check_integrity(d):
+ if d.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]: raise ValueError('Integrity failure')
+
+def space(root, target_bytes, snapshot_bytes, added_bytes, revision_bytes, page_size=4096, **measurements):
+ # A deliberately enforced allocation envelope, NOT an estimate disguised as proof.
+ # cache_spill=OFF: one rollback-journal segment, each original page at most once.
+ # New pages are truncated on rollback, never journalled as before-images.
+ # SQLite sector size is bounded by MAX_SECTOR_SIZE (65536).
+ # No superjournal (one writable DB), no WAL, temp_store=MEMORY.
+ payload=snapshot_bytes+added_bytes+revision_bytes
+ growth=((payload*2+128*1024**2+page_size-1)//page_size)*page_size
+ # Explicit 3GiB resource ceiling. Capacity is validated by rehearsal, not
+ # inferred from this multiplier. SQLITE_FULL rolls back if workload exceeds it.
+ growth=min(growth,3*1024**3)
+ journal=target_bytes+(target_bytes//page_size)*8+2*65536
+ scratch=64*1024**2
+ needed=target_bytes+growth+journal+scratch
+ free=shutil.disk_usage(root).free
+ return dict(model='v2-delete-no-spill-original-pages',free_bytes=free,reserve_bytes=RESERVE,backup_bytes=target_bytes,
+             growth_cap_bytes=growth,final_db_cap_bytes=target_bytes+growth,journal_cap_bytes=journal,
+             scratch_bytes=scratch,required_extra_bytes=needed,
+             allocation_payload_bytes=payload, growth_is_enforced_cap_not_prediction=True,
+             permitted=free-needed>=RESERVE)
+
+def require_space(root, needed=0):
+ if shutil.disk_usage(root).free-needed<RESERVE: raise ValueError('Disk budget would violate 10GiB reserve')
+
+def save_new(path, value):
+ path=Path(path)
+ with path.open('x',encoding='utf8') as f:
+  os.chmod(path,0o600);json.dump(value,f,ensure_ascii=False,indent=2); f.flush();os.fsync(f.fileno())
+ fd=os.open(path.parent,os.O_RDONLY)
+ try: os.fsync(fd)
+ finally: os.close(fd)
+
+def profile_paths(profile, root):
+ root=Path(root).absolute(); source=Path(profile['source']);target=root/'data/all-current-messages.sqlite3'
+ if profile['version']!=1 or str(root)!=profile['root']: raise ValueError('Unreviewed root')
+ for p in (root,source,target,root/'data/chat.sqlite',root/'inline_voice_links.js',root/'runtime',root/'validation'):
+  if not p.exists() or p.resolve()!=p.absolute(): raise ValueError('Missing path or symlink forbidden')
+ if root==ROOT:
+  import sys
+  require_production_location(ROOT)
+  if source!=COLLECTOR_SOURCE or profile['account']!='ACCOUNT_REBIND':raise ValueError('Unreviewed production source/account')
+  if source.stat().st_dev!=Path('/Volumes/Data').stat().st_dev:raise ValueError('Collector source must reside on Data')
+  if Path(sys.executable).resolve()!=Path(PYTHON).resolve():raise ValueError('Fixed SQLite runtime required')
+ if os.path.samefile(source,target): raise ValueError('Source is target')
+ if root!=ROOT:
+  if not (root/'SYNTHETIC_ONLY').is_file():raise ValueError('Non-production root must be isolated')
+  if source.parent!=root and not (profile.get('readonly_rehearsal') is True and source==COLLECTOR_SOURCE):
+   raise ValueError('Non-production source must be synthetic or explicit readonly rehearsal')
+  formal=ROOT/'data/all-current-messages.sqlite3'
+  if formal.exists() and os.path.samefile(target,formal):raise ValueError('Production inode through synthetic root forbidden')
+ return source,target
+
+def media_check(media, static, revisions):
+ prefix='window.INLINE_VOICE_LINKS = '
+ text=static.read_text()
+ if not text.startswith(prefix): raise ValueError('Unknown static links format')
+ links=json.loads(text[len(prefix):].strip().removesuffix(';'))
+ if not isinstance(links,list): raise ValueError('Malformed static links')
+ voice=[];voice_semantic=set()
+ for key, in media.execute('SELECT message_key FROM voice_links'):
+  k=json.loads(key)
+  if not isinstance(k,list) or len(k)!=4: raise ValueError('Malformed DB voice identity')
+  voice.append(tuple(map(str,k)))
+  mr=media.execute('SELECT conversation,server_id FROM messages WHERE source=? AND generation=? AND table_name=? AND local_id=?',k).fetchone()
+  if mr:voice_semantic.add((str(mr[0]),str(mr[1])))
+  else:raise ValueError('Unresolvable DB voice identity; cannot exclude cross-generation association')
+ voice=set(voice)
+ for r in revisions:
+  ident=r['canonical']; sk=tuple(map(str,ident))
+  if (str(r['conversation']),str(r['server_id'])) in voice_semantic:raise ValueError('Revision has DB voice association in another generation')
+  for key in (ident,r['native']):
+   if media.execute('SELECT 1 FROM message_media WHERE source=? AND generation=? AND table_name=? AND local_id=? LIMIT 1',key).fetchone(): raise ValueError('Revision has DB media association')
+   if tuple(map(str,key)) in voice: raise ValueError('Revision has DB voice association')
+  if media.execute('SELECT 1 FROM messages m JOIN message_media mm USING(source,generation,table_name,local_id) WHERE m.conversation=? AND m.server_id=? LIMIT 1',(r['conversation'],int(r['server_id']))).fetchone():raise ValueError('Revision has DB media association in another generation')
+  for link in links:
+   m=link.get('message',{})
+   if not all(k in m for k in COLS[:4]): raise ValueError('Malformed static identity')
+   if tuple(str(m[k]) for k in COLS[:4])==sk or (str(m.get('conversation'))==str(r['conversation']) and str(m.get('server_id'))==str(r['server_id'])):
+    raise ValueError('Revision has static media association')
+ return {'revision_db_links':0,'revision_static_links':0,'static_sha256':file_sha(static)}

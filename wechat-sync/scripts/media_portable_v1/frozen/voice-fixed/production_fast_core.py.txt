@@ -1,0 +1,208 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Production integration primitives. No import-time writes; deployment remains gated."""
+import contextlib, fcntl, hashlib, json, os, shutil, sqlite3, sys, math, stat
+from pathlib import Path
+ROOT = Path('/Volumes/Data/wechat-sync')
+PYTHON = Path('/HOME_REBIND/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3')
+WORKER = Path('/HOME_REBIND/Library/Application Support/WeChat-Export/worker.lock')
+RESERVE = 10 * 1024**3
+class FullRequired(ValueError): pass
+
+def require(ok, why):
+    if not ok: raise FullRequired('reconcile_required: '+why + '; existing full review required, no automatic apply')
+def encode(v): return json.dumps(v, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+def digest(v): return hashlib.sha256(encode(v).encode()).hexdigest()
+def strict(text):
+    def pairs(xs):
+        d={}
+        for k,v in xs:
+            require(k not in d, 'duplicate JSON key'); d[k]=v
+        return d
+    value=json.loads(text, object_pairs_hook=pairs, parse_constant=lambda _: require(False,'nonfinite JSON'))
+    def finite(v):
+        if isinstance(v,float): require(math.isfinite(v),'nonfinite JSON exponent')
+        elif isinstance(v,dict):
+            for item in v.values(): finite(item)
+        elif isinstance(v,list):
+            for item in v: finite(item)
+    finite(value)
+    return value
+def fsync_dir(p):
+    fd=os.open(p,os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+def environment():
+    require(os.path.ismount('/Volumes/Data'), 'Data not mounted')
+    require(Path(sys.executable).resolve()==PYTHON.resolve(), 'wrong SQLite runtime')
+def path_ok(p):
+    p=Path(p).absolute(); require(p.resolve(strict=True)==p,'redirected path')
+    require(p.stat().st_dev==ROOT.stat().st_dev,'wrong device')
+    require(p.stat().st_nlink==1 if p.is_file() else True,'hardlink forbidden')
+    return p
+def isolated(p):
+    environment(); p=path_ok(p)
+    require(p.is_relative_to(ROOT/'validation'),'write path not isolated')
+    require((p/'ISOLATED_INTEGRATION').is_file(),'missing isolation marker')
+    return p
+@contextlib.contextmanager
+def held_locks(paths):
+    """Never create/truncate/replace lockfiles. Ordered update -> original worker."""
+    handles=[]
+    try:
+        for p in paths:
+            p=Path(p); require(p.resolve(strict=True)==p,'redirected lock')
+            fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+            handles.append(fd)
+            st=os.fstat(fd); require(stat.S_ISREG(st.st_mode) and st.st_nlink==1,'unsafe lock inode'); require((st.st_dev,st.st_ino)==(p.stat().st_dev,p.stat().st_ino),'lock inode drift')
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:
+        for fd in reversed(handles): os.close(fd)
+def ro(p):
+    p=path_ok(p)
+    for suffix in ('-wal','-shm','-journal'):
+        side=Path(str(p)+suffix)
+        if side.exists():path_ok(side)
+    d=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True,timeout=0)
+    d.execute('PRAGMA query_only=ON'); d.execute('PRAGMA temp_store=MEMORY'); return d
+def schema(d):
+    return [tuple(r) for r in d.execute("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name")]
+def budget(d,root,growth=8*1024**2,backup=False):
+    page=d.execute('PRAGMA page_size').fetchone()[0]; pages=d.execute('PRAGMA page_count').fetchone()[0]
+    size=page*pages; journal=size+pages*8+131072; scratch=1024**2
+    required=journal+growth+scratch+(size if backup else 0)
+    free=shutil.disk_usage(root).free
+    return dict(free_bytes=free,reserve_bytes=RESERVE,db_bytes=size,journal_cap_bytes=journal,
+                growth_cap_bytes=growth,scratch_bytes=scratch,backup_bytes=size if backup else 0,
+                model='DELETE-only; not valid for WAL',journal_mode=d.execute('PRAGMA journal_mode').fetchone()[0],
+                required_bytes=required,permitted=(free-required>=RESERVE and d.execute('PRAGMA journal_mode').fetchone()[0]=='delete'),max_pages=pages+(growth+page-1)//page)
+
+class Ledger:
+    """Independent bounded fsynced chain; no automatic creation or rollback repair.
+    Caller holds exclusive lock. Rotation checkpoints the receipt and retains one prior segment.
+    """
+    LIMIT=8*1024**2
+    def __init__(self,path): self.path=Path(path)
+    def create(self,lineage):
+        with self.path.open('x') as f:
+            os.chmod(self.path,0o600); f.flush(); os.fsync(f.fileno())
+        fsync_dir(self.path.parent)
+        self.append('GENESIS',lineage=lineage)
+    def records(self):
+        require(self.path.is_file() and self.path.resolve()==self.path.absolute(),'ledger missing/redirected')
+        require(self.path.stat().st_nlink==1,'hardlinked ledger'); require(self.path.stat().st_size<=self.LIMIT,'ledger exhausted')
+        out=[]; previous=None
+        for line in self.path.read_text().splitlines():
+            r=strict(line); sha=r.pop('sha')
+            require(r.get('previous')==previous and digest(r)==sha,'ledger chain corrupt')
+            r['sha']=sha; out.append(r); previous=sha
+        require(bool(out) and out[0]['kind']=='GENESIS','ledger genesis missing')
+        return out
+    def append(self,kind,**fields):
+        if kind=='GENESIS': records=[]
+        else:
+            records=self.records()
+            if self.path.stat().st_size>self.LIMIT-65536 and kind=='PREPARE':
+                self.rotate(fields.get('prior')); records=self.records()
+        r=dict(kind=kind,previous=records[-1]['sha'] if records else None,**fields); r['sha']=digest(r)
+        data=(encode(r)+'\n').encode()
+        require(self.path.stat().st_size+len(data)<=self.LIMIT,'ledger rotation review needed')
+        with private_open(self.path,os.O_WRONLY|os.O_APPEND) as f: f.write(data); f.flush(); os.fsync(f.fileno())
+        return r
+    def rotate(self,db_token):
+        serial,lineage=self.reconcile(db_token)
+        records=self.records()
+        # Preserve the complete prior segment, then atomically switch to a
+        # compact receipt checkpoint. Neither operation truncates active data.
+        prior=self.path.with_suffix('.previous')
+        temp=self.path.with_suffix('.rotate-'+os.urandom(8).hex())
+        checkpoint=dict(kind='GENESIS',previous=None,lineage=lineage,
+                        checkpoint_serial=serial,checkpoint_token=db_token,
+                        previous_segment_sha=records[-1]['sha'])
+        checkpoint['sha']=digest(checkpoint)
+        with private_open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL) as f:
+            f.write((encode(checkpoint)+'\n').encode());f.flush();os.fsync(f.fileno())
+        if prior.exists():require(prior.stat().st_nlink==1 and not prior.is_symlink(),'unsafe previous ledger')
+        # copy is bounded by LIMIT and fsynced; do not hardlink a mutable ledger.
+        previous_temp=self.path.with_suffix('.previous-'+os.urandom(8).hex())
+        with private_open(previous_temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL) as f:
+            f.write(self.path.read_bytes());f.flush();os.fsync(f.fileno())
+        os.replace(previous_temp,prior);fsync_dir(self.path.parent)
+        os.replace(temp,self.path);fsync_dir(self.path.parent)
+
+    def reconcile(self,db_token,repair=False):
+        rs=self.records(); committed=rs[0].get('checkpoint_token'); pending=None; serial=rs[0].get('checkpoint_serial',0)
+        for r in rs[1:]:
+            if r['kind']=='PREPARE':
+                require(pending is None and r['serial']>serial and r['prior']==committed,'invalid PREPARE chain')
+                serial=r['serial']; pending=r
+            elif r['kind'] in ('COMMIT','ABORT'):
+                require(pending is not None and r['serial']==pending['serial'] and r['nonce']==pending['nonce'],'orphan receipt')
+                if r['kind']=='COMMIT': committed=r['token']
+                pending=None
+            else: require(False,'unknown ledger event')
+        if pending:
+            if db_token==committed: outcome='ABORT'
+            else:
+                require(db_token and db_token['serial']==pending['serial'] and db_token['nonce']==pending['nonce'] and db_token['lineage']==rs[0]['lineage'],'unmatched DB receipt')
+                outcome='COMMIT'
+            if repair:
+                self.append(outcome,serial=pending['serial'],nonce=pending['nonce'],token=db_token)
+                return self.reconcile(db_token)
+            raise FullRequired('pending '+outcome+' requires locked receipt recovery')
+        require(db_token==committed,'external ledger / DB rollback or untracked commit')
+        return serial,rs[0]['lineage']
+
+@contextlib.contextmanager
+def private_open(path,flags):
+    path=Path(path).absolute()
+    require(path.parent.resolve(strict=True)==path.parent,'redirected writable parent')
+    fd=os.open(path,flags|os.O_NOFOLLOW,0o600)
+    try:
+        st=os.fstat(fd);current=path.stat()
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink==1,'unsafe writable inode')
+        require((st.st_dev,st.st_ino)==(current.st_dev,current.st_ino),'writable inode drift')
+        with os.fdopen(fd,'ab',closefd=False) as f:yield f
+    finally:os.close(fd)
+
+
+RELEASE_FILES = ('archive_location.py', 'candidate.py', 'collector_protocol.py', 'fast_publish.py', 'fast_source_contract.py', 'generation_plan.py', 'generation_safety.py', 'generation_versions.py', 'importer.py', 'media_abort.py', 'media_enqueue.py', 'media_lifecycle.py', 'media_outbox_consumer.py', 'production_collector_entry.py', 'production_deploy.py', 'production_fast_core.py', 'production_rollback.py', 'production_row_contract.py', 'production_writer_gate.py', 'receipt_inventory.py', 'voice_batch.py')
+RELEASE_INSTALL = ('candidate.py', 'importer.py', 'media_lifecycle.py', 'production_fast_core.py', 'voice_batch.py')
+RELEASE_BEFORE = {'archive_location.py': 'BUSINESS_SHA_REBIND', 'candidate.py': 'BUSINESS_SHA_REBIND', 'collector_protocol.py': 'BUSINESS_SHA_REBIND', 'fast_publish.py': 'BUSINESS_SHA_REBIND', 'fast_source_contract.py': 'BUSINESS_SHA_REBIND', 'generation_plan.py': 'BUSINESS_SHA_REBIND', 'generation_safety.py': 'BUSINESS_SHA_REBIND', 'generation_versions.py': 'BUSINESS_SHA_REBIND', 'importer.py': 'BUSINESS_SHA_REBIND', 'media_abort.py': 'BUSINESS_SHA_REBIND', 'media_enqueue.py': 'BUSINESS_SHA_REBIND', 'media_lifecycle.py': 'BUSINESS_SHA_REBIND', 'media_outbox_consumer.py': 'BUSINESS_SHA_REBIND', 'production_collector_entry.py': 'BUSINESS_SHA_REBIND', 'production_deploy.py': 'BUSINESS_SHA_REBIND', 'production_fast_core.py': 'BUSINESS_SHA_REBIND', 'production_rollback.py': 'BUSINESS_SHA_REBIND', 'production_row_contract.py': 'BUSINESS_SHA_REBIND', 'production_writer_gate.py': 'BUSINESS_SHA_REBIND', 'receipt_inventory.py': 'BUSINESS_SHA_REBIND', 'voice_batch.py': None}
+RELEASE_INSTALLED = {'cipher_reader.py': 'BUSINESS_SHA_REBIND', 'sync_engine.py': 'BUSINESS_SHA_REBIND'}
+SKILL = Path("/HOME_REBIND/.violoop/skills/wechat-sync/scripts")
+
+def release_manifest(text):
+    m=strict(text)
+    require(type(m) is dict and set(m)=={'format','root','worker','witness','files','installed','before','install','authorization'},'release schema')
+    require(type(m['format']) is int and m['format']==1 and m['authorization']=='REQUIRES_PARENT_APPROVAL','release format')
+    require(m['root']==str(ROOT) and m['worker']==str(WORKER) and m['witness']==str(WORKER.parent/'fast-witness'),'release path binding')
+    require(type(m['files']) is dict and set(m['files'])==set(RELEASE_FILES),'exact 21 local pins required')
+    require(m['installed']==RELEASE_INSTALLED,'exact installed pins required')
+    require(m['before']==RELEASE_BEFORE,'approved before pins required')
+    require(type(m['install']) is list and m['install']==list(RELEASE_INSTALL),'exact install set/order required')
+    require({n for n in RELEASE_FILES if m['files'][n]!=m['before'][n]}==set(RELEASE_INSTALL),'install delta mismatch')
+    for h in m['files'].values():
+        require(type(h) is str and len(h)==64 and set(h)<=set('0123456789abcdef'),'invalid release SHA')
+    return m
+
+def release_hashes(m, directory):
+    for name,want in m['files'].items():
+        require(hashlib.sha256(path_ok(directory/name).read_bytes()).hexdigest()==want,'installed release drift: '+name)
+    for name,want in RELEASE_INSTALLED.items():
+        # Installed skill intentionally stays on HOME, not the Data device.
+        p=SKILL/name
+        require(p.resolve(strict=True)==p and p.is_file() and p.stat().st_nlink==1,'redirected installed dependency')
+        require(hashlib.sha256(p.read_bytes()).hexdigest()==want,'installed dependency drift: '+name)
+
+def release_root(root):
+    root=Path(root)
+    if root!=ROOT:return isolated(root)
+    environment();path_ok(root)
+    require(Path(__file__).absolute().parent==ROOT,'production binding not installed')
+    release=release_manifest(path_ok(ROOT/'runtime/media-release.json').read_text())
+    home=WORKER.parent/'fast-witness'
+    require(home.resolve(strict=True)==home and home.is_dir(),'witness redirected/missing')
+    require(home.stat().st_uid==os.getuid() and not home.stat().st_mode&0o077,'witness must remain owner-only')
+    release_hashes(release,ROOT)
+    return root

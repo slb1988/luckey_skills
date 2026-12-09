@@ -1,0 +1,150 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+from production_fast_core import release_root
+"""Two-DB saga: media receipt+ledger first, target outbox receipt+ledger second.
+Requires explicit locked recovery after a torn ledger commit; never restores a DB.
+"""
+from candidate import *
+import contextlib
+
+@contextlib.contextmanager
+def isolated_session(root,recover=False,manifest_sha=None):
+    with held_locks([root/'runtime/update.lock',root/'worker.lock']):
+        t=writable(root/'data/all-current-messages.sqlite3');m=writable(root/'data/chat.sqlite')
+        try:
+            yield t,m,Ledger(root/'media.ledger'),Ledger(root/'publish.ledger')
+        finally:t.close();m.close()
+
+def token(d,media=False):
+    if media:
+        r=d.execute('SELECT token FROM candidate_media_receipts ORDER BY rowid DESC LIMIT 1').fetchone()
+    else:r=d.execute('SELECT receipt FROM production_batches ORDER BY serial DESC LIMIT 1').fetchone()
+    return strict(r[0]) if r else None
+
+def begin(d,ledger,kind,media=False):
+    prior=token(d,media);serial,lineage=ledger.reconcile(prior)
+    p=ledger.append('PREPARE',serial=serial+1,nonce=uuid.uuid4().hex,prior=prior)
+    return dict(serial=p['serial'],lineage=lineage,nonce=p['nonce'],kind=kind)
+
+def finish(d,ledger,r,fault=None):
+    if fault=='before_sql_commit':raise RuntimeError('injected before_sql_commit')
+    d.commit()
+    if fault=='after_sql_commit':raise RuntimeError('injected after_sql_commit')
+    ledger.append('COMMIT',serial=r['serial'],nonce=r['nonce'],token=r)
+
+def asset_file(root,a,b):
+    ext={'iso_bmff':'mp4','zip_container':'zip','attachment':'bin'}.get(a['format'],a['format'])
+    dest=root/'media'/(a['sha256']+'.'+ext)
+    if dest.exists():require(read_bytes(dest,len(b))==b,'content address collision')
+    else:
+        tmp=root/'media'/('.pending-'+uuid.uuid4().hex)
+        with tmp.open('xb') as f:os.chmod(tmp,0o600);f.write(b);f.flush();os.fsync(f.fileno())
+        try:
+            os.link(tmp,dest);fsync_dir(dest.parent)
+        finally:tmp.unlink();fsync_dir(dest.parent)
+    return 'media/'+dest.name
+
+def exact_insert(d,table,values,where,args):
+    rows=d.execute('SELECT * FROM '+table+' WHERE '+where,args).fetchall()
+    require(not rows or (len(rows)==1 and same(rows[0],values)),'existing '+table+' conflict')
+    if not rows:d.execute('INSERT INTO '+table+' VALUES('+','.join('?'*len(values))+')',values)
+
+def voice_link(row,manifest):
+    m={k:str(row[i]) if k in ('local_id','server_id','message_type') else row[i] for i,k in enumerate(COLS) if k in (*KEY,'conversation','server_id','fingerprint','sender','create_time','message_type')}
+    assets={a['role']:a for a in manifest['assets']}
+    original=assets['voice_original']['sha256'];wav=assets['voice_exact']['sha256']
+    evidence=dict(method=METHOD,conversation=row[5],svr_id=str(row[4]),chat_name_id=manifest['chat_name_id'],source_sha256=original,wav_sha256=wav,snapshot_identity=m)
+    return dict(message=m,sha256=wav,source_sha256=original,evidence=evidence)
+
+def plan(root,job,provenance,assets,decoder_sha=None):
+    root=release_root(root)
+    with held_locks([root/'runtime/update.lock',root/'worker.lock']):
+        t=writable(root/'data/all-current-messages.sqlite3');m=writable(root/'data/chat.sqlite')
+        try:
+            t.execute('BEGIN');m.execute('BEGIN');j,r,c=job_context(t,job)
+            require(set(provenance)=={'account','shard','chat_name_id'},'provenance fields')
+            c.update(provenance);c.update(assets=assets,baseline=scope_baseline(m,r[:4]),schema=1)
+            if decoder_sha:c['decoder_sha']=decoder_sha
+            if c['kind']&0xffffffff in (43,62):c['tool_pins']=video_tool_pins()
+            return c
+        finally:t.close();m.close()
+
+def apply(root,manifest,grant,decoder=None,fault=None,recover=False,session=None,batch=None):
+    root=release_root(root)
+    require(type(manifest) is dict and type(grant) is dict,'strict manifest/grant required')
+    mh=digest(manifest)
+    require(grant.get('purpose')=='staged-import' and grant.get('allow_mapping') is True and grant.get('manifest_sha')==mh,'exact manifest authorization required')
+    require(type(grant.get('expires')) in (int,float) and math.isfinite(grant['expires']) and 0<grant['expires']-time.time()<=86400,'expired/invalid grant')
+    require(type(manifest.get('account')) is str and manifest['account'] and type(manifest.get('shard')) is str and manifest['shard'],'account/shard required')
+    require(type(manifest.get('chat_name_id')) is int and manifest['chat_name_id']>0,'native chat identity')
+    require(type(manifest.get('assets')) is list and 1<=len(manifest['assets'])<=2,'bounded assets')
+    require(root!=Path('/Volumes/Data/wechat-sync') or session is not None,'production requires lifecycle session')
+    with (session or isolated_session)(root,recover=recover,manifest_sha=mh) as (t,m,ml,tl):
+        try:
+            if not t.in_transaction:t.execute('BEGIN IMMEDIATE')
+            if not m.in_transaction:m.execute('BEGIN IMMEDIATE')
+            ml.reconcile(token(m,True),repair=recover);tl.reconcile(token(t),repair=recover)
+            j,row,context=job_context(t,manifest['job'],batch)
+            require(all(k in manifest and same(manifest[k],v) for k,v in context.items()),'manifest identity mismatch')
+            require(j[4] in ('waiting_authorization','mapping_committed'),'outbox state unsupported')
+            receipt=m.execute('SELECT manifest_sha,token FROM candidate_media_receipts WHERE job=?',(j[0],)).fetchone()
+            current=scope_baseline(m,row[:4],batch)
+            if receipt:
+                require(receipt[0]==mh,'committed manifest conflict');mr=strict(receipt[1])
+                require(current==mr['after'],'committed scope drift')
+            else:
+                require(j[4]!='mapping_committed','outbox without media receipt')
+                require(current==manifest['baseline'],'media baseline drift')
+            assets,meta=(batch.validate_assets(root,manifest,decoder) if batch is not None else validate_assets(root,manifest,decoder))
+            total=sum(len(b) for a,b,p in assets)
+            costs=[budget(d,root,total) for d in (t,m)]
+            require(shutil.disk_usage(root).free-sum(costs)>=RESERVE,'combined transaction budget')
+            if not receipt:
+                mr=begin(m,ml,'media_mapping',True);mr.update(job=j[0],manifest_sha=mh,before=current)
+                old=m.execute('SELECT * FROM messages WHERE '+WHERE,row[:4]).fetchone()
+                require(old is None or same(old,row),'media message snapshot conflict')
+                if old is None:m.execute('INSERT INTO messages VALUES('+','.join('?'*16)+')',row)
+                if row[8]&0xffffffff==34:
+                    link=voice_link(row,manifest)
+                    # Semantic JSON-key variants must not hide duplicates/conflicts.
+                    clauses=' AND '.join("CAST(json_extract(message_key,'$[%d]') AS TEXT)=?"%i for i in range(4))
+                    links=(batch.links(row[:4]) if batch is not None else m.execute("SELECT * FROM voice_links WHERE CASE WHEN json_valid(message_key) THEN json_array_length(message_key)=4 AND "+clauses+' ELSE 0 END',tuple(str(x) for x in row[:4])).fetchall())
+                    require(not links,'preexisting voice link requires separate reviewed reconciliation')
+                    evidence=link['evidence']
+                else:evidence=dict(method='exact_job_native_canonical_snapshot_and_blob_sha',manifest_sha=mh)
+                for a,b,p in assets:
+                    path=asset_file(root,a,b)
+                    if fault=='after_file':raise RuntimeError('injected after_file')
+                    role=a['role'];valid=meta.get(role,{})
+                    display=int(role in ('voice_exact','video_compatible'))
+                    values=(a['sha256'],path,a['format'],len(b),valid.get('width',0),valid.get('height',0),display,encode(valid))
+                    exact_insert(m,'media_assets',values,'sha256=?',(a['sha256'],))
+                    preferred=display
+                    require(not preferred or not m.execute('SELECT 1 FROM message_media WHERE '+WHERE+' AND preferred=1',row[:4]).fetchone(),'existing preferred asset retained; reconciliation needed')
+                    values=(*row[:4],a['sha256'],role,encode(evidence),preferred)
+                    exact_insert(m,'message_media',values,WHERE+' AND sha256=? AND role=?',(*row[:4],a['sha256'],role))
+                if row[8]&0xffffffff==34:
+                    exact_insert(m,'voice_links',(packed(row[:4]),encode(link)),'message_key=?',(packed(row[:4]),))
+                    vals=(row[5],link['sha256'],meta['voice_exact']['duration_ms'],link['source_sha256'],'exact_'+METHOD)
+                    exact_insert(m,'voice_archive',vals,'conversation=? AND sha256=?',(row[5],link['sha256']))
+                if batch is not None:batch.refresh(m,row[:4])
+                mr['after']=scope_baseline(m,row[:4],batch)
+                m.execute('INSERT INTO candidate_media_receipts VALUES(?,?,?)',(j[0],mh,encode(mr)))
+                finish(m,ml,mr,fault if fault in ('before_sql_commit','after_sql_commit') else None)
+            else:
+                for a,b,p in assets:
+                    ext={'iso_bmff':'mp4','zip_container':'zip','attachment':'bin'}.get(a['format'],a['format'])
+                    require(read_bytes(root/'media'/(a['sha256']+'.'+ext),len(b))==b,'committed file missing/drift')
+                m.rollback()
+            if fault=='after_media_commit':raise RuntimeError('injected after_media_commit')
+            if j[4]!='mapping_committed':
+                tr=begin(t,tl,'media_mapping');tr.update(job=j[0],media_receipt=digest(mr))
+                if session:
+                    from media_lifecycle import checkpoint_media
+                    checkpoint_media(t,m,tr)
+                t.execute("UPDATE production_outbox SET state='mapping_committed',receipt=? WHERE job=?",(encode(mr),j[0]))
+                t.execute('INSERT INTO production_batches VALUES(?,?)',(tr['serial'],encode(tr)))
+                finish(t,tl,tr,'after_sql_commit' if fault=='after_target_commit' else None)
+            else:require(j[5]==encode(mr),'target media receipt drift');t.rollback()
+            return dict(state='mapping_committed',manifest_sha=mh,baseline_before=mr['before'],baseline_after=mr['after'],scope='exact job relational media; not global freeze',production=False,http_verified=False,ui_verified=False)
+        finally:
+            if batch is None:t.close();m.close()

@@ -1,0 +1,36 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Narrow factory for the installed worker; no startup schema mutation.
+The proposed skill patch passes its actual inherited worker-lock fd here.
+No credential read, process start or poll occurs on import/constructor.
+"""
+import contextlib, fcntl, os, sqlite3
+from production_fast_core import *
+from production_deploy import SOURCE, LEDGERS, writable
+from collector_protocol import ManagedSyncEngine, TransactionStore
+
+@contextlib.contextmanager
+def worker_engine(account,output,secret,worker_fd):
+    from sync_engine import SyncEngine, BATCH, RECONCILE_SECONDS
+    if Path(output).absolute()!=SOURCE:
+        with SyncEngine(account,output,secret) as engine:yield engine
+        return
+    environment();path_ok(SOURCE)
+    st=os.fstat(worker_fd);original=WORKER.stat()
+    require(st.st_nlink==1 and (st.st_dev,st.st_ino)==(original.st_dev,original.st_ino),'inherited worker fd inode mismatch')
+    fcntl.flock(worker_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    # Existing worker owns worker.lock before construction. Never wait on update:
+    # fail immediately on contention, avoiding inversion against publish's order.
+    with held_locks([ROOT/'runtime/update.lock']):
+        from production_rollback import check_idle
+        check_idle(LEDGERS)
+        engine=ManagedSyncEngine.__new__(ManagedSyncEngine)
+        engine.account=Path(account).resolve();engine.output=SOURCE
+        require(engine.account!=SOURCE and engine.account not in SOURCE.parents,'source/account overlap')
+        db=writable(SOURCE);db.row_factory=sqlite3.Row
+        try:
+            engine.store=TransactionStore(db,SOURCE,Ledger(LEDGERS/'collector.ledger'))
+            engine.secret=secret;engine.batch=BATCH;engine.reconcile_seconds=RECONCILE_SECONDS
+            engine.sources={};engine.last_contacts=0;engine.contact_error=None;engine.closed=False
+            try:yield engine
+            finally:engine.close()
+        finally:db.close()

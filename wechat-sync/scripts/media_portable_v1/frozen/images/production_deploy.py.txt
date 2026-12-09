@@ -1,0 +1,152 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Production lifecycle. Explicit initialization only; never collects or reads keys.
+Normal writers are fenced by SQL triggers. A restored/replaced DB fails receipts.
+Whole-machine rollback or malicious same-user DDL is outside this threat model.
+"""
+import argparse, contextlib, time
+from production_fast_core import *
+SOURCE=ROOT/'collector/accounts/ACCOUNT_REBIND/messages.sqlite3'
+TARGET=ROOT/'data/all-current-messages.sqlite3'
+MEDIA=ROOT/'data/chat.sqlite'
+LEDGERS=WORKER.parent/'fast-witness'
+
+def install_target_gates(d):
+    d.create_function('production_publish',0,lambda:1)
+    tables=[r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    for table in tables:
+        require(table.replace('_','').isalnum(),'unsupported writable table')
+        for op in ('INSERT','UPDATE','DELETE'):
+            d.execute(f"CREATE TRIGGER production_gate_{table}_{op} BEFORE {op} ON {table} WHEN production_publish()!=1 BEGIN SELECT RAISE(ABORT,'fast active: legacy writer disabled; reconcile_required'); END")
+
+def writable(p):
+    p=path_ok(p)
+    for suffix in ('-wal','-shm','-journal'):
+        side=Path(str(p)+suffix)
+        if side.exists():path_ok(side)
+    d=sqlite3.connect(p.as_uri()+'?mode=rw',uri=True,timeout=0)
+    d.execute('PRAGMA synchronous=FULL');d.execute('PRAGMA temp_store=MEMORY');d.execute('PRAGMA cache_spill=OFF')
+    return d
+
+@contextlib.contextmanager
+def session(root,media_recovery=False):
+    release_root(root) # installed-only exact binding
+    require(Path(root)==ROOT,'production root mismatch');environment()
+    with held_locks([ROOT/'runtime/update.lock',WORKER]):
+        with connections(media_recovery=media_recovery) as value:yield value
+
+@contextlib.contextmanager
+def connections(media_recovery=False):
+    from production_rollback import check_idle
+    check_idle(LEDGERS,media_recovery=media_recovery)
+    s=ro(SOURCE);t=writable(TARGET);m=ro(MEDIA)
+    try:
+        t.create_function('production_publish',0,lambda:1)
+        s.execute('BEGIN');m.execute('BEGIN');t.execute('BEGIN IMMEDIATE')
+        yield ROOT,s,t,m,Ledger(LEDGERS/'collector.ledger'),Ledger(LEDGERS/'publish.ledger')
+    finally:s.close();t.close();m.close()
+
+def backup_one(src,destination):
+    require(not destination.exists(),'backup already exists')
+    with private_open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL):pass
+    d=sqlite3.connect(destination)
+    try:
+        src.backup(d,pages=4096)
+        # Only the backup copy is normalized, never the live media WAL database.
+        require(d.execute('PRAGMA journal_mode=DELETE').fetchone()[0]=='delete','backup must be self-contained')
+        d.close()
+    finally:
+        try:d.close()
+        except Exception:pass
+    fd=os.open(destination,os.O_RDONLY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    fsync_dir(destination.parent)
+
+def initialize(evidence):
+    isolated(ROOT) # candidate never initializes production
+    from collector_protocol import install
+    from fast_publish import initialize_baseline
+    from generation_safety import validate_schema
+    environment();evidence=path_ok(evidence)
+    require(evidence.is_relative_to(ROOT/'validation'),'migration evidence location')
+    with held_locks([ROOT/'runtime/update.lock',WORKER]):
+        from production_writer_gate import MARKER
+        require(not LEDGERS.exists() and not MARKER.exists(),'existing lifecycle: recover/reconcile, never reinitialize')
+        profile=strict((ROOT/'collector/generation-profile.json').read_text())
+        source=ro(SOURCE);target=ro(TARGET);media=ro(MEDIA)
+        try:
+            validate_schema(source,profile['source_schema'])
+            validate_schema(target,profile['target_schema'],True)
+            # Combined cap: snapshots plus source index growth, target baseline
+            # growth and rollback journals, reserve. Media snapshot includes WAL.
+            sizes=[d.execute('PRAGMA page_size').fetchone()[0]*d.execute('PRAGMA page_count').fetchone()[0] for d in (source,target,media)]
+            needed=sum(sizes)+sizes[0]+sizes[1]+6*1024**3
+            require(shutil.disk_usage(ROOT).free-needed>=RESERVE,'combined initialization budget')
+            for d,name in ((source,'source'),(target,'target'),(media,'media')):
+                backup_one(d,evidence/(name+'-before.sqlite'))
+        finally:source.close();target.close();media.close()
+        from production_rollback import freeze, save
+        intent=freeze(evidence,[(SOURCE,"source"),(TARGET,"target"),(MEDIA,"media")])
+        # Persistent intent disables historical file and DB writers before migration.
+        with private_open(MARKER,os.O_WRONLY|os.O_CREAT|os.O_EXCL) as f:
+            f.write((encode(intent)+'\n').encode());f.flush();os.fsync(f.fileno())
+        fsync_dir(MARKER.parent)
+        LEDGERS.mkdir(mode=0o700);fsync_dir(LEDGERS.parent)
+        save(LEDGERS/"lifecycle.json",intent)
+        media=writable(MEDIA)
+        try:
+            mode=media.execute('PRAGMA journal_mode').fetchone()[0]
+            require(mode in ('wal','delete'),'unsupported media journal')
+            page=media.execute('PRAGMA page_size').fetchone()[0];pages=media.execute('PRAGMA page_count').fetchone()[0]
+            growth=8*1024**2;maxpages=pages+(growth+page-1)//page
+            existing_wal=Path(str(MEDIA)+'-wal');walbytes=existing_wal.stat().st_size if existing_wal.exists() else 0
+            required=walbytes+maxpages*(page+24)+1024**2
+            require(shutil.disk_usage(ROOT).free-required>=RESERVE,'media migration WAL/rollback budget')
+            media.execute('PRAGMA max_page_count='+str(maxpages));media.execute('BEGIN IMMEDIATE')
+            install_target_gates(media);media.commit()
+            require(media.execute('PRAGMA journal_mode').fetchone()[0]==mode,'media journal changed')
+        finally:media.close()
+        d=writable(SOURCE)
+        try:
+            b=budget(d,ROOT,growth=3*1024**3);require(b['permitted'],'source migration budget')
+            d.execute('PRAGMA max_page_count='+str(b['max_pages']))
+            install(d,Ledger(LEDGERS/'collector.ledger'),production=True)
+        finally:d.close()
+        @contextlib.contextmanager
+        def held(root):
+            with connections() as value:yield value
+        result=initialize_baseline(ROOT,session=held)
+        return dict(state='baseline_committed',result=result,collection_started=False,media='waiting_authorization')
+
+def recover():
+    from collector_protocol import token
+    from fast_publish import target_token
+    with session(ROOT) as (_,s,t,m,sl,tl):
+        # No mutation replay. Receipt-only completion under both original locks.
+        sl.reconcile(token(s),repair=True);tl.reconcile(target_token(t),repair=True)
+        return dict(state='receipts_recovered',business_replayed=False)
+
+def rollback_pristine(evidence):
+    """Authenticate all frozen backups before restartable, fenced restoration."""
+    isolated(ROOT) # candidate rollback CLI also refuses production
+    from production_rollback import rollback
+    environment();evidence=path_ok(evidence)
+    with held_locks([ROOT/'runtime/update.lock',WORKER]):
+        return rollback(__import__(__name__),evidence)
+
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('action',choices=['initialize','publish','recover','rollback-pristine']);p.add_argument('--evidence',type=Path)
+    a=p.parse_args()
+    try:
+        if a.action=='initialize':require(a.evidence is not None,'evidence required');result=initialize(a.evidence)
+        elif a.action=='recover':result=recover()
+        elif a.action=='rollback-pristine':require(a.evidence is not None,'evidence required');result=rollback_pristine(a.evidence)
+        else:
+            from fast_publish import publish_delta
+            result=publish_delta(ROOT,session=session)
+        print(encode(result),flush=True)
+    except (FullRequired,sqlite3.DatabaseError,OSError,ValueError) as e:
+        print(encode(dict(state='reconcile_required',error_type=type(e).__name__,reason=str(e))),flush=True)
+        raise SystemExit(2)
+if __name__=='__main__':main()

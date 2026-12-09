@@ -1,0 +1,18 @@
+# REFERENCE ONLY: sanitized frozen code, NOT EXECUTABLE RELEASE.
+"""Freeze static candidate closure ONLY; never read DB or acquire production locks."""
+import sys,json,hashlib,os
+from pathlib import Path
+sys.dont_write_bytecode=True
+H=Path(__file__).absolute().parent
+if (H/'package.json').exists() or (H/'CODE-SEAL.json').exists():raise RuntimeError('frozen; no reseal')
+import production_fast_core as c,media_lifecycle as life
+old=c.strict((H/'old-release.json').read_text());new=dict(old)
+new.update(files={n:hashlib.sha256((H/n).read_bytes()).hexdigest() for n in c.RELEASE_FILES},before=c.RELEASE_BEFORE,install=list(c.RELEASE_INSTALL))
+c.release_manifest(c.encode(new));c.release_hashes(new,H)
+for n,h in c.RELEASE_BEFORE.items():
+    p=c.ROOT/n
+    c.require((not p.exists()) if h is None else hashlib.sha256(p.read_bytes()).hexdigest()==h,'deployed code changed: '+n)
+names=set(c.RELEASE_FILES)|{'upgrade_once.py','install_primitives.py','finish_images.py','seal_candidate.py','old-release.json','prepared-inputs.json','image-inputs.jsonl'}
+seal={n:hashlib.sha256((H/n).read_bytes()).hexdigest() for n in sorted(names)}
+with (H/'CODE-SEAL.json').open('x') as out:out.write(c.encode(seal)+'\n');out.flush();os.fsync(out.fileno())
+print(c.encode(dict(static_code_sealed=True,dynamic_tokens_frozen=False,production_written=False,code_seal_sha=hashlib.sha256((H/'CODE-SEAL.json').read_bytes()).hexdigest())))
