@@ -4,5 +4,9 @@
   {"query": "小爱音箱播放曲库里已经有的《小星星》，不用下载。", "should_trigger": false},
   {"query": "帮我下载《小星星》的 MP3。", "should_trigger": true},
   {"query": "给小爱音箱的曲库补几首儿歌。", "should_trigger": true},
-  {"query": "找一份《铃儿响叮当》的电子琴谱，要带和弦。", "should_trigger": true}
+  {"query": "找一份《铃儿响叮当》的电子琴谱，要带和弦。", "should_trigger": true},
+  {"query": "想把 YouTube 上那个《茉莉花》现场版留在播放器里。只取歌曲的声音做成 MP3，画面不要。", "should_trigger": true},
+  {"query": "油管上《牧羊曲》那段演唱我想放车里听，只留歌曲音轨就行。", "should_trigger": true},
+  {"query": "想把 YouTube 上那个《茉莉花》现场版保存成 MP4，我要看舞台画面。", "should_trigger": false},
+  {"query": "帮我找 YouTube 上《茉莉花》现场版的播放链接，只发网址，不用保存文件。", "should_trigger": false}
 ]
