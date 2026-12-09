@@ -1,0 +1,8 @@
+[
+  {"query": "家里 NAS 上播放音乐的服务端口号是多少？地址发一下。", "should_trigger": false},
+  {"query": "SongLoft 网页从哪里打开？", "should_trigger": false},
+  {"query": "小爱音箱播放曲库里已经有的《小星星》，不用下载。", "should_trigger": false},
+  {"query": "帮我下载《小星星》的 MP3。", "should_trigger": true},
+  {"query": "给小爱音箱的曲库补几首儿歌。", "should_trigger": true},
+  {"query": "找一份《铃儿响叮当》的电子琴谱，要带和弦。", "should_trigger": true}
+]

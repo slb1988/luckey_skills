@@ -1,8 +1,8 @@
 ---
 name: music-downloader
 title: 歌曲 MP3 与琴谱下载
-description: 下载歌曲或琴谱。「下载这首歌」「来几首主流儿歌」、补歌、扩充歌单、往 NAS / SongLoft / 小爱音箱曲库加歌走 MP3 流程，默认分类为中文儿歌，其他歌曲用相应分类。「下载电子琴谱」「找简谱／五线谱」「要带和弦的谱」走琴谱流程，交付可读谱面，不下载音频。B站或 YouTube 视频本体走 video-downloader。
-tags: [music, mp3, 儿歌, 儿童歌曲, youtube, yt-dlp, nas, songloft, xiaomusic, 小爱音箱]
+description: 仅在用户要取得歌曲 MP3 或可读琴谱时使用：下载歌曲、给曲库补歌或扩充歌单（如「来几首主流儿歌」），以及找简谱、五线谱或带和弦的谱。只问音乐服务的地址、端口、状态，或要求播放已有歌曲时不使用。要 B站或 YouTube 视频本体用 video-downloader。
+tags: [MP3下载, 曲库补歌, 儿歌下载, 琴谱下载]
 argument-hint: "[歌名或歌单描述]"
 ---
 
@@ -22,7 +22,7 @@ argument-hint: "[歌名或歌单描述]"
 
 ## MP3：落盘路径（仅音频）
 
-**目标目录：NAS 内网映射 `/Volumes/Container/songloft/music/<分类>/`**，儿歌用 `中文儿歌`。
+**目标目录：NAS 内网映射 `/Volumes/Container/songloft/music/<分类>/`**，默认分类为 `中文儿歌`，其他歌曲用相应分类。
 
 - 下载前**先检查目录存在**；不存在（NAS 未挂载）→ **报错中断**，禁止回退到本地路径（用户明确要求）
 - 同名文件已存在 → 跳过，不覆盖（NAS 上可能已有更高质量版本）
