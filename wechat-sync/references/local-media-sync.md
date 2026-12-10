@@ -1,0 +1,83 @@
+# 本地媒体同步：图片与大图、附件、语音
+
+用户要求同步消息“和各种图片、视频、附件”时，用这条流程把本机已经落盘的媒体自动关联进正式归档。不要让用户在微信里逐张“另存为”。源码和可复用工具都在技能的 `scripts/image_v2_sync/`。`/Volumes/Data/wechat-sync/validation/` 只存每次运行的证据，不放会被复用的脚本。
+
+## 一条命令
+
+```sh
+PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3'
+"$PY" scripts/image_v2_sync/sync_all.py --media-scope pending --check <会话ID>
+```
+
+`sync_all.py` 按顺序串行执行以下步骤：
+
+1. 采集：使用已安装的采集器，轮询次数有上限（`--max-polls`，默认 8）。
+2. 确认采集器已停止，然后用 `sync_once.sh --execute --mode auto` 发布消息，再空跑一次确认幂等。
+3. 媒体：调用生产根目录下已钉住版本的 `image_v2_sync.py`，依次执行 plan、publish、verify。
+4. 检查：对 `--check` 指定的会话做数据层和真实浏览器两层检查。
+
+参数说明：
+
+- `--media-scope` 的取值：
+  - `pending`：所有待处理的图片、语音、附件任务。
+  - `conversation:<id>`：指定会话的全部历史图片、附件和语音。
+  - `none`：不处理媒体。
+- `--no-collect`：只发布已有采集结果，不启动采集。
+
+任何一步被拒绝都会停在当前阶段，并在 `validation/sync-*/stages.jsonl` 里写明原因。遇到 `reconcile_required` 时按 [fast 同步操作](fast-sync-operations.md) 处理，不绕过保护。
+
+## 证明规则（只有这些能写入正式库）
+
+| 类型 | 本机来源 | 证明 |
+|---|---|---|
+| 缩略图 | 消息 stem 对应的 `_t.dat` / `_t_M.dat` | 解码后像素等于消息声明的 `cdnthumbwidth/height`；若声明了 `cdnthumblength`，字节数也要相等 |
+| 大图 | `.dat`、`_h.dat`、`_M.dat`、`_h_M.dat` | MD5 和字节数等于消息声明的某一组字段（`md5+length/hdlength`、`hdmd5+hdlength`、`origmd5+…`）；或者文件位于精确 locator 且字节数等于声明的 `length`（hd 用 `hdlength`） |
+| wxgf 大图 | 解密后为 `wxgf` | 先满足上一行的同一组规则，再用钉住的 ffmpeg 把每路 HEVC 单帧转成 PNG。容器内若同时有彩色和 8 位 alpha 两路，合成为 RGBA；alpha 全不透明时直接输出彩色图 |
+| 附件 | `msg/file/<月份>/<标题 或 md5.ext>` | MD5 和 `totallen` 等于 appmsg 声明；ZIP 要通过 CRC 校验和解压上限。登记为不可显示的 `attachment_original` |
+| 语音 | 各 `media_N.db` 的 VoiceInfo | 按 `(Name2Id → chat_name_id, svr_id)` 走索引查询，必须恰好命中一行；SILK 包结构合法；用钉住的 `tools/silk-decoder` 解码两次，PCM 必须一致；生成 24 kHz 单声道 16 位 WAV。写入的行与 `importer.py` 的 kind 34 相同 |
+
+V2 解密规则：
+
+- 密钥只在内存中派生：取 `kvcomm` 目录中 `key_<code>_…` 文件的文件名（不读文件内容），与账号名计算 `md5(code+账号)[:16]`，再与 `code&255` 组合。
+- AES-ECB 用系统 `libcommonCrypto`，不安装 PyCryptodome。
+- 语音只复用采集器已有的钥匙串凭据，不捕获新密钥。
+
+写入时只追加：
+
+- 只添加像素更高、或此前缺失的版本；旧边、旧 preferred、父回执都不改。
+- 已有 outbox 任务的消息按三种父状态处理（absent / waiting / parent），没有任务的历史消息也能补。
+- publish 在锁内用精确的本机文件重新证明一遍，然后逐项提交媒体回执、目标回执和见证。
+- 中断后用同一份 plan 加 `--recover` 续跑；不要重新 plan 去覆盖。
+
+## 改代码怎么发布（让方法能积累）
+
+1. 只修改技能里的 `scripts/image_v2_sync/image_v2_sync.py`，同步补 `test_image_v2_sync.py`（要包含拒绝用例），然后运行测试。
+2. 用 `dry_plan.py <新 validation 目录> conversation:<id>` 对真实数据做只读演练。它只在进程内伪造“已登记”，不会写生产。
+3. 发布，执行 `release.py build → freeze → preflight → upgrade --user-approved`。生产的 format-5 规则只允许 `image_v2_sync.py` 一个文件变化，其余钉住的文件必须逐字节不变。每次升级会走一次 `witnessed_transition`，并留下目标回执和代码备份。
+4. 用户每次要求同步都会带上这个流程；修好的边界情况要写进测试和本文件，不要只留在某个 validation 目录里。
+
+## 检查网页是否与源一致
+
+- `check_conversation.py <id>`：对比采集源（当前代次）、正式库和 `/api/messages` 的全部分页。核对每条消息的 server_id、类型、时间和正文；逐个文件 HTTP 取回，校验 SHA 和大小，图片做完整解码。列出没有可用媒体的图片、语音和附件。
+- `check_page.cjs <id>`：用一次性 headless Chrome 打开 `http://127.0.0.1:8876/#/c/<id>`（只允许访问 127.0.0.1）。逐项检查：
+  - 加载全部历史，每条消息都要渲染且只渲染一次；
+  - 文本气泡与 API 内容一致；
+  - 气泡图片是期望的预览版本，并按其像素解码；
+  - HD 标记；
+  - 灯箱加载最大版本；
+  - 语音：通过 hook `HTMLMediaElement.play` 确认时钟前进（播放器是不在 DOM 中的 `new Audio()`）；
+  - 附件有下载链接。
+- 发现不一致时先定位层级（源 / 正式库 / API / 渲染），修代码和测试，再重新发布、重新检查，直到两层检查都没有 problems。
+
+## 已遇到并修复的边界
+
+- WeChat 会把 `.dat` 和 `_h.dat` 硬链接到同一份文件。只允许同一 stem 的变体之间存在硬链接，与其他文件共享的硬链接一律拒绝。
+- `_M.dat` / `_t_M.dat` 是明文 JPEG，不是 V2。
+- 有些 wxgf 的 MD5 与声明不符，但精确 locator 下的字节数与声明一致，按 `locator_length` 处理。
+- 灰度 HEVC 实际是彩色加 alpha 两路，需要分开解码再合成。
+- 附件和语音是旧消息，没有 outbox 任务，所以原来的 media-links 流程处理不到它们。
+- 网页里的语音播放器不在 DOM 中，检查时要 hook play。
+
+## 无法从本机恢复的情况
+
+本机只有缩略图（微信没下载过大图），或者 VoiceInfo 中没有对应行时，如实报告“本机没有”，不要放大缩略图冒充原图，也不要按时长去猜配。

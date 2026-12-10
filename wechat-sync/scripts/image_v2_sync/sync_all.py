@@ -1,0 +1,240 @@
+"""One user-requested sync, run end to end in order (never scheduled):
+  collect (installed collector, bounded polls) -> verified stop -> sync_once publish -> idempotence
+  -> local media for the scope (pinned production image_v2_sync.py: images/HD, files, voice) -> checks.
+
+  PY=<fixed Violoop python>; "$PY" sync_all.py [--media-scope pending|conversation:<id>|none]
+        [--check <conversation_id> ...] [--max-polls 8] [--no-collect]
+Evidence: /Volumes/Data/wechat-sync/validation/sync-<random>/ (+ -media sibling). Exit 1 on any refusal or check failure.
+"""
+import sys, os, argparse, tempfile, subprocess
+from pathlib import Path
+os.umask(0o077)
+ROOTPATH=Path('/Volumes/Data/wechat-sync');HERE=Path(__file__).resolve().parent
+PYBIN=Path('/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3')
+SKILLBIN=Path('/Users/sun/.violoop/skills/wechat-sync/scripts');TMP=ROOTPATH/'collector/work/tmp'
+if __name__=='__main__' and os.environ.get('SYNC_ALL_ENV')!='1':
+    if Path(sys.executable).resolve()!=PYBIN.resolve() or not os.path.ismount('/Volumes/Data'):raise SystemExit('refused: fixed Violoop python and mounted /Volumes/Data required')
+    env=dict(os.environ,SYNC_ALL_ENV='1',CLI=str(SKILLBIN/'wechat_sync.py'),TMPDIR=str(TMP),SQLITE_TMPDIR=str(TMP),PYTHONPATH=str(SKILLBIN))
+    os.execve(str(PYBIN),[str(PYBIN),'-B',__file__,*sys.argv[1:]],env)
+ARGS=argparse.ArgumentParser();ARGS.add_argument('--media-scope',default='pending');ARGS.add_argument('--check',action='append',default=[])
+ARGS.add_argument('--max-polls',type=int,default=8);ARGS.add_argument('--no-collect',action='store_true')
+A=ARGS.parse_args() if __name__=='__main__' else None
+OUT=Path(tempfile.mkdtemp(prefix='sync-',dir=ROOTPATH/'validation')) if __name__=='__main__' else None
+sys.path.insert(0,str(ROOTPATH))
+import os,sys,shutil,contextlib
+from pathlib import Path
+from production_deploy import ROOT,SOURCE,TARGET,MEDIA,WORKER,LEDGERS,check_scope
+from production_fast_core import environment,release_root,path_ok,held_locks,require,strict,digest,Ledger,ro
+from production_rollback import check_idle,read_json
+from collector_protocol import SKILL,budget,token
+from fast_publish import target_token
+from media_lifecycle import assert_current,pins
+from sync_engine import MESSAGE_FILE
+import wechat_sync as cli
+
+def totals(t):
+    n,c,d,g=t.execute("select coalesce(sum(message_count),0),count(*),count(distinct conversation),coalesce(sum(conversation like '%@chatroom'),0) from conversation_summary").fetchone()
+    require(c==d,'conversation summary uniqueness')
+    return dict(messages=n,conversations=c,groups=g)
+
+def bound():
+    environment();release_root(ROOT)
+    require(Path(cli.__file__).resolve(strict=True)==SKILL/'wechat_sync.py'==Path(os.environ['CLI']),'installed CLI mismatch')
+    require(Path(os.environ['TMPDIR'])==path_ok(ROOT/'collector/work/tmp')==Path(os.environ['SQLITE_TMPDIR']),'temp storage mismatch')
+    cfg=strict((WORKER.parent/'config.json').read_text())
+    profile=strict(path_ok(ROOT/'collector/generation-profile.json').read_text())
+    a=Path(cfg['account'])
+    require(cfg['output']==profile['source']==str(path_ok(SOURCE)) and a.resolve(strict=True)==a and a.name=='db_storage' and a.parent.name==profile['account'],'account/source/profile mismatch')
+    return a
+
+def preflight():
+    a=bound()
+    st=cli.get_status()
+    require(st.get('initialized') is True and st.get('running') is False and st.get('state')=='stopped' and not st.get('errors'),'collector not stopped cleanly')
+    with held_locks([ROOT/'runtime/update.lock',WORKER]),contextlib.ExitStack() as stack:
+        check_idle(LEDGERS)
+        require(read_json(path_ok(ROOT/'runtime/fast-active.json'))==read_json(LEDGERS/'lifecycle.json'),'fast marker mismatch')
+        s,t,m=[stack.enter_context(contextlib.closing(ro(p))) for p in (SOURCE,TARGET,MEDIA)]
+        for d in (s,t,m):d.execute('BEGIN')
+        check_scope(t)
+        cp=assert_current(s,t,m,Ledger(LEDGERS/'collector.ledger'),Ledger(LEDGERS/'publish.ledger'))
+        require(cp['media_release']['pins']==pins() and target_token(t)['checkpoint']==digest(cp) and cp['last']==cp['source']['token']['high'],'checkpoint drift')
+        shards={str(p.relative_to(a)) for p in (a/'message').glob('*.db') if MESSAGE_FILE.fullmatch(p.name)}
+        require(shards and shards=={name for name,_ in cp['source']['sources']},'source shard set changed')
+        bs,bt=budget(s,ROOT),budget(t,ROOT)
+        require(bs['permitted'] and bt['permitted'],'disk budget')
+        return dict(checkpoint=digest(cp),media_head=digest(cp['media_token']),high=cp['last'],summary=totals(t),shards=len(shards),free_bytes=shutil.disk_usage(ROOT).free,source_bytes=SOURCE.stat().st_size,target_bytes=TARGET.stat().st_size,media_bytes=MEDIA.stat().st_size)
+
+import collections, json, time, signal, subprocess
+from production_fast_core import encode, schema
+from fast_publish import source_state
+from importer import token as media_token
+
+def stage(name,**fields):
+    row=dict(time=time.time(),stage=name,**fields)
+    with (OUT/'stages.jsonl').open('a') as f:
+        print(encode(row),file=f,flush=True);os.fsync(f.fileno())
+    print(encode(row),flush=True)
+
+def store_result(name,r):
+    with (OUT/name).open('x') as f:
+        print(encode(r),file=f,flush=True);os.fsync(f.fileno())
+
+def brief(r):return {k:r[k] for k in ('high','summary','shards','free_bytes','source_bytes','target_bytes','media_bytes')}
+
+def status():return strict((WORKER.parent/'status.json').read_text())
+
+def safe_error(exc):
+    msg=str(exc)
+    if type(exc).__name__=='ExportError':
+        if '钥匙串' in msg or 'Keychain' in msg:return 'configured credential unavailable'
+        if '密钥' in msg or 'key' in msg.lower():return 'configured credential not accepted'
+        return 'installed collector could not start or verify configured source'
+    if isinstance(exc,(AssertionError,RuntimeError,ValueError)) and msg and len(msg)<160 and all(c.isascii() and (c.isalnum() or c in ' ._-:;') for c in msg):return msg
+    return type(exc).__name__
+
+def collect():
+    old=cli.get_status()
+    require(old.get('initialized') is True and old.get('running') is False and old.get('state')=='stopped' and not old.get('errors'),'worker not idle')
+    require(not cli._children and not (WORKER.parent/'stop.request').exists(),'existing worker lifecycle request')
+    started=time.time();child=None;instance=None;last=started;polls=stable=0
+    def alarm(*args):raise RuntimeError('collector startup timed out')
+    try:
+        signal.signal(signal.SIGALRM,alarm);signal.alarm(240)
+        try:
+            with open(os.devnull,'w') as sink,contextlib.redirect_stdout(sink):cli.start()
+        finally:signal.alarm(0)
+        kids=list(cli._children.values());require(len(kids)==1,'no unique direct child')
+        child=kids[0];st=status();instance=st.get('instance')
+        require(child.poll() is None and st.get('pid')==child.pid and instance and instance!=old.get('instance') and st.get('started_at',0)>=started and st.get('output')==str(SOURCE) and st.get('state')=='running' and not st.get('errors'),'collector ownership or startup state mismatch')
+        stage('collector_started',pid=child.pid)
+        deadline=time.monotonic()+2700
+        while time.monotonic()<deadline:
+            st=status()
+            require(child.poll() is None and st.get('pid')==child.pid and st.get('instance')==instance and st.get('output')==str(SOURCE),'collector identity changed')
+            require(st.get('state')=='running' and not st.get('errors'),'collector reported errors')
+            require(shutil.disk_usage(ROOT).free>12*1024**3,'disk reserve low')
+            fresh=st.get('last_poll') or 0
+            if fresh>last:
+                require(type(st.get('catching_up')) is bool and type(st.get('change_sequence')) is int,'incomplete poll')
+                last=fresh;polls+=1;stable=stable+1 if not st['catching_up'] else 0
+                stage('poll',poll=polls,catching_up=st['catching_up'],high=st['change_sequence'],messages=st.get('messages'),changes=st.get('changes_this_poll'),errors=0)
+                if stable>=2 or (polls>=A.max_polls and st['catching_up']):break
+            time.sleep(1)
+        else:require(polls>=2,'fresh poll deadline exceeded')
+    finally:
+        kids=list(cli._children.values());owned=child if child is not None else (kids[0] if len(kids)==1 else None)
+        if owned is not None and owned.poll() is None:
+            owned.terminate();owned.wait(timeout=240)
+    st=status()
+    require(child is not None and child.returncode==0 and st.get('state')=='stopped' and st.get('instance')==instance and st.get('pid')==child.pid and st.get('output')==str(SOURCE) and not st.get('errors') and not cli.running(cli.HOME),'stop not verified')
+    require(polls>=2 and type(st.get('change_sequence')) is int,'not enough fresh polls')
+    stage('collector_stopped',polls=polls,high=st['change_sequence'],errors=0,caught_up=stable>=2)
+    return st['change_sequence'],stable>=2,polls
+
+def audit_stop(before,high):
+    bound()
+    with held_locks([ROOT/'runtime/update.lock',WORKER]),contextlib.ExitStack() as stack:
+        check_idle(LEDGERS)
+        require(read_json(ROOT/'runtime/fast-active.json')==read_json(LEDGERS/'lifecycle.json'),'fast marker mismatch')
+        s,t,m=[stack.enter_context(contextlib.closing(ro(p))) for p in (SOURCE,TARGET,MEDIA)]
+        for d in (s,t,m):d.execute('BEGIN')
+        check_scope(t); cp=strict(t.execute('select value from production_checkpoint where id=1').fetchone()[0])
+        tr=target_token(t);Ledger(LEDGERS/'publish.ledger').reconcile(tr)
+        require(digest(cp)==before['checkpoint']==tr['checkpoint'] and cp['last']==before['high'],'concurrent target change')
+        current=source_state(s,Ledger(LEDGERS/'collector.ledger'));old=cp['source']['token'];now=current['token']
+        require(now['high']==high>=before['high'] and now['epoch']==old['epoch'] and now['lineage']==old['lineage'] and now['revision']>=old['revision'],'source head or lineage drift')
+        require(current['sources']==[tuple(v) for v in cp['source']['sources']] and current['schema']==cp['source']['schema'],'source generation or schema drift')
+        mt=media_token(m,True);Ledger(LEDGERS/'media.ledger').reconcile(mt)
+        require(mt==cp['media_token'] and cp['media_release']['pins']==pins() and digest(schema(t))==cp['target_schema'] and digest(schema(m))==cp['media_schema'],'release or schema drift')
+        require(budget(t,ROOT)['permitted'],'publish disk budget')
+    stage('publish_ready',start=before['high'],head=high,events=high-before['high'])
+
+def publish(label):
+    path=OUT/(label+'.log')
+    with path.open('x') as f:
+        op=subprocess.Popen([str(ROOT/'sync_once.sh'),'--execute','--mode','auto'],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT)
+        rc=op.wait(timeout=3600)
+    data=path.read_text().strip()
+    lines=data.splitlines()
+    if rc:
+        last={}
+        try:last=strict(lines[-1])
+        except (ValueError,IndexError):pass
+        reason=safe_error(RuntimeError(last.get('reason','publication failed')))
+        stage(label+'_refused',rc=rc,reason=reason,committed_pages=sum('"stage":"page_committed"' in line for line in lines))
+        raise RuntimeError('publisher refused; no replay')
+    pos=data.rfind('\n{\n');r=strict(data[pos+1:] if pos>=0 else data)
+    require(type(r.get('changed')) is bool and r.get('full_scan') is False and type(r.get('pages')) is int and type(r.get('events')) is int,'unexpected publisher result')
+    pages=[strict(line) for line in lines if line.startswith('{"') and line.endswith('}')]
+    pages=[p for p in pages if p.get('stage')=='page_committed'];require(len(pages)==r['pages'],'page evidence count')
+    stage(label,**{k:r[k] for k in ('changed','events','pages','start','last','head','counts') if k in r})
+    return r,pages
+
+def check_jobs(pages,first,last):
+    jobs={};low=first
+    with held_locks([ROOT/'runtime/update.lock',WORKER]),contextlib.closing(ro(TARGET)) as t:
+        t.execute('BEGIN');check_idle(LEDGERS);check_scope(t)
+        for page in pages:
+            b=strict(t.execute('select receipt from production_batches where serial=?',(page['serial'],)).fetchone()[0])
+            require(b['kind']=='delta' and b['low']==low and b['high']==page['last'],'page interval drift');low=b['high']
+            require(t.execute('select receipt_sha from production_round_receipts where round_nonce=?',(b['nonce'],)).fetchone()==(digest(b),),'page receipt mismatch')
+            for job,kind,state in t.execute('select o.job,o.kind,o.state from production_outbox_round r join production_outbox o using(job) where r.round_nonce=?',(b['nonce'],)):
+                jobs[job]=(kind,state)
+    require(low==last,'outbox range mismatch')
+    return [dict(kind=kind,state=state,count=n) for (kind,state),n in sorted(collections.Counter(jobs.values()).items())]
+
+def tool(label,argv,timeout=7200):
+    path=OUT/(label+'.log')
+    with path.open('x') as f:rc=subprocess.run(argv,cwd=ROOT,stdout=f,stderr=subprocess.STDOUT,timeout=timeout).returncode
+    lines=[l for l in path.read_text().splitlines() if l.startswith('{')];last=strict(lines[-1]) if lines else {}
+    stage(label,rc=rc,**{k:v for k,v in last.items() if k in ('state','items','adds_by_proof','skipped','completed_this_run','files_placed','committed','total','files_verified','problems','messages','media')})
+    return rc,last
+
+def run_media():
+    E=Path(tempfile.mkdtemp(prefix=OUT.name+'-media-',dir=ROOT/'validation'))
+    entry=[str(PYBIN),'-B',str(ROOT/'image_v2_sync.py')]
+    rc,plan=tool('media_plan',entry+['plan','--evidence',str(E),'--scope',A.media_scope]);require(rc==0,'media plan refused')
+    if plan.get('items'):
+        rc,pub=tool('media_publish',entry+['publish','--evidence',str(E)]);require(rc==0 and pub.get('state') in ('committed','already_committed'),'media publish refused; inspect, then --recover with the same plan')
+        rc,ver=tool('media_verify',entry+['verify','--evidence',str(E)]);require(rc==0 and ver.get('state')=='verified','media verify failed')
+    return dict(evidence=str(E.relative_to(ROOT)),items=plan.get('items',0),adds_by_proof=plan.get('adds_by_proof',{}),skipped=plan.get('skipped',{}))
+
+def run_checks():
+    out={}
+    for conv in A.check:
+        tag=conv.replace('@','_')
+        rc1,data=tool('check_data_'+tag,[str(PYBIN),'-B',str(HERE/'check_conversation.py'),conv,'--out',str(OUT/('check-data-'+tag+'.json'))])
+        rc2,page=tool('check_page_'+tag,['node',str(HERE/'check_page.cjs'),conv,str(OUT/('check-page-'+tag+'.json'))],timeout=900)
+        out[conv]=dict(data_ok=rc1==0,page_ok=rc2==0,problems=(data.get('problems') or [])+(page.get('problems') or []))
+    return out
+
+def main():
+    path_ok(OUT);print('evidence '+str(OUT),flush=True)
+    require(OUT.parent==ROOT/'validation' and OUT.name.startswith('sync-'),'wrong evidence directory')
+    require(A.media_scope in ('pending','none') or A.media_scope.startswith('conversation:'),'media scope')
+    require(not any((OUT/n).exists() for n in ('stages.jsonl','result.json','publish.log','idempotence.log')),'existing run')
+    before=preflight();stage('preflight',**brief(before))
+    if A.no_collect:high,caught,polls=before['high'],None,0;stage('collect_skipped')
+    else:high,caught,polls=collect();audit_stop(before,high)
+    pub,pages=publish('publish')
+    require(pub['events']==high-before['high'] and (not pub['changed'] or (pub['start']==before['high'] and pub['head']==pub['last']==high)),'publish did not match stopped waterline')
+    after=preflight()
+    require(after['high']==high and after['media_head']==before['media_head'] and after['summary']['messages']-before['summary']['messages']==pub.get('counts',{}).get('add',0),'published summary or media receipt mismatch')
+    noop,_=publish('idempotence')
+    require(noop['changed'] is False and noop['pages']==noop['events']==0,'idempotence failed')
+    with held_locks([ROOT/'runtime/update.lock',WORKER]),contextlib.closing(ro(TARGET)) as target,contextlib.closing(ro(SOURCE)) as source:
+        target.execute('BEGIN');source.execute('BEGIN');check_idle(LEDGERS);check_scope(target)
+        require(target_token(target)['checkpoint']==after['checkpoint'] and token(source)['high']==high,'input or checkpoint changed during idempotence check')
+    jobs=check_jobs(pages,before['high'],high) if pages else []
+    media=run_media() if A.media_scope!='none' else dict(state='skipped')
+    checks=run_checks()
+    result=dict(evidence=str(OUT.relative_to(ROOT)),media=media,checks=checks,state='published_caught_up' if caught else 'published_increment' if polls else 'published_without_collect',collector_stopped=True,caught_up=caught,polls=polls,from_high=before['high'],to_high=high,events=pub['events'],pages=pub['pages'],counts=pub.get('counts',{}),before=before['summary'],after=after['summary'],no_op_verified=True,media_receipt_unchanged=True,outbox=jobs)
+    store_result('result.json',result);stage('complete',**result)
+    if any(not (c['data_ok'] and c['page_ok']) for c in checks.values()):sys.exit(1)
+
+if __name__=='__main__':
+    try:main()
+    except BaseException as exc:
+        stage('blocked',error_type=type(exc).__name__,reason=safe_error(exc))
+        sys.exit(1)

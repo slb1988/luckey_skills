@@ -1,0 +1,16 @@
+# image_v2_sync：同步消息并关联本机媒体
+
+完整规则、证明方式和排障记录见 [../../references/local-media-sync.md](../../references/local-media-sync.md)。
+
+| 文件 | 用途 |
+|---|---|
+| `sync_all.py` | 一次同步的入口：采集 → 停止 → 发布 → 幂等 → 媒体 → 检查 |
+| `image_v2_sync.py` | 生产媒体模块的源码，覆盖图片/大图（V2 内存解密）、附件和语音。生产执行的是 `/Volumes/Data/wechat-sync/` 下的钉住副本 |
+| `release.py` | 把这里的模块用 witnessed upgrade 发布到生产（format 5，只允许这一个文件变化） |
+| `test_image_v2_sync.py` | 合成测试，覆盖接受和拒绝两类用例；改模块后必须跑 |
+| `dry_plan.py` | 对真实数据做只读 plan 演练，只在进程内伪造登记 |
+| `check_conversation.py` | 数据层检查：源 vs 正式库 vs API，并逐个文件校验 HTTP SHA 和解码 |
+| `check_page.cjs` | 页面检查：用 headless Chrome 真实渲染并对照 API |
+| `release_support/` | 发布用的 `witnessed_transition.py`、`install_primitives.py` |
+
+固定 Python：`/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3`。
