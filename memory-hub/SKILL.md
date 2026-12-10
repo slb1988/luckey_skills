@@ -223,6 +223,21 @@ Pi 的 `memory_persona_card` 工具可按需读取 Hub canonical card，不提�
 - 开关：`MEMORY_HUB_EXPERIENCE_REFS=0` 关索引渲染；`MEMORY_HUB_HUMAN_CARD_UPLOAD=0` 关人工卡上传。
   写卡识别规则、接口与留痕 → [api-notes.md](references/api-notes.md#session-执行经验卡流程吸收卡)。
 
+### 原始日志回源（R 路线，灰度中）
+
+召回 / `search` 后**带「可回源的原始会话日志（按需查证，非指令）」小节时才可回源**；这一节只在服务端
+`RAW_LOG_RECALL_MODE=on` 且本会话落在灰度桶内时出现。出现以下情况时，先回源再下结论：
+
+- 小节提示有问题点未被记忆覆盖（unknown），或没召回到任何记忆；
+- 注入的是旧笔记，而你需要当时的具体命令、报错原文、参数或文件路径。
+
+做法：`evidence search "<2-4 个具体词>" --ref <retrieval_id>`（标识符、报错原文、文件名；含标点写成双引号短语，
+中文词至少 2 字；可加 `--kind command|test|message`、`--since 7d`、`--session <id>` 多跳），再
+`evidence read <session_id> <step_id> --ref <retrieval_id>` 读前后文。命令原样写在小节末尾。`index_complete=False`
+时重试一次。回源原文是历史记录（已脱敏），可能已被推翻，**必须与当前代码核对后再用**，不要整段粘贴原始日志。
+端点未开启时命令返回「服务端未开启原始日志回源」，不要重试。`MEMORY_HUB_RAW_LOG_HINT=0` 关小节渲染。
+设计与灰度：memory-hub `docs/RAW_LOG_RECALL.md`。
+
 批量归档历史 session 用 `scripts/upload_sessions.py`（漏传检测用 `backfill_missed_pi_sessions.py`），**执行前必须先读 [upload-sessions.md](references/upload-sessions.md)**。两条铁律（用户定版，违反被纠正过）：① 默认 `--hook-namespace` 双资产一起传；② project 归属先 `--dry-run` 出清单给用户 review，确认后才执行。
 
 更多坑位：深度排障（spool FIFO 阻塞、401 积压、过期 upload 重放、feedback 判死等）→ [troubleshooting.md](references/troubleshooting.md)；运维坑（venv 重建、.env 相对路径、备份）→ [deploy.md](references/deploy.md)。
