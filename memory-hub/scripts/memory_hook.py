@@ -4920,6 +4920,8 @@ def evidence_command(action: str, retrieval_id: Optional[str]) -> str:
     script = Path(__file__).resolve().as_posix()
     if action == "search":
         command = '%s "%s" evidence search "<2-4 个具体词>"' % (hook_python_executable(), script)
+    elif action == "pull":
+        command = '%s "%s" evidence pull <session_id>' % (hook_python_executable(), script)
     else:
         command = '%s "%s" evidence read <session_id> <step_id>' % (hook_python_executable(), script)
     if isinstance(retrieval_id, str) and HUB_IDENTIFIER_RE.fullmatch(retrieval_id):
@@ -4958,7 +4960,9 @@ def render_raw_log_section(raw: Dict[str, Any], retrieval_id: Optional[str]) -> 
         lines.append(line)
         rendered += 1
     lines.append("回源：" + evidence_command("search", retrieval_id))
-    lines.append("读原文：" + evidence_command("read", retrieval_id))
+    lines.append("读原文：" + evidence_command("read", retrieval_id)
+                 + "（要看的多就 " + evidence_command("pull", retrieval_id).split(" evidence ", 1)[1]
+                 + " 下载全文后 grep）")
     text = "\n".join(lines)
     stats.update({"raw_log_offered": True, "raw_log_pointers": rendered, "raw_log_chars": len(text)})
     return text, stats
@@ -5709,6 +5713,12 @@ def command_evidence_search(args: argparse.Namespace, config: Config) -> int:
                     hit.get("session_id"), hit.get("step_id"), hit.get("kind"),
                     "" if hit.get("ok") is not False else " 失败", hit.get("ts"), hit.get("score")))
                 print("  " + compact_text(hit.get("snippet") or "", 500))
+            clipped = sorted({h.get("session_id") for h in hits if h.get("session_clipped") is True
+                              and isinstance(h.get("session_id"), str)})
+            if clipped:
+                print("以下会话索引不完整（超长被裁剪），细节请先下载全文再 grep：")
+                for session in clipped[:5]:
+                    print("  " + evidence_command("pull", args.ref).replace("<session_id>", session))
             if not hits:
                 print("（无命中。换 2-4 个更具体的词：标识符、报错原文、文件名；含标点的写成双引号短语，中文词至少 2 字）")
             footer = "more=%s index_complete=%s indexed_through=%s" % (
@@ -5777,9 +5787,179 @@ def command_evidence_read(args: argparse.Namespace, config: Config) -> int:
     return code
 
 
+EVIDENCE_CACHE_ENV = "MEMORY_HUB_EVIDENCE_CACHE_DIR"
+EVIDENCE_CACHE_MAX_AGE_SECONDS = 7 * 86400
+EVIDENCE_CACHE_MAX_BYTES = 2 * 1024 ** 3
+EVIDENCE_PULL_MIN_TIMEOUT_SECONDS = 120.0
+
+
+def evidence_cache_dir() -> Path:
+    raw = os.environ.get(EVIDENCE_CACHE_ENV, "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".cache" / "memory-hub" / "evidence"
+
+
+def evidence_cache_name(session_id: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", session_id)[:120]
+    return "%s-%s" % (safe, hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:10])
+
+
+def prune_evidence_cache(directory: Path, keep: Optional[Path] = None,
+                         now: Optional[float] = None) -> Dict[str, int]:
+    """删超过 7 天未用的导出；总量超 2GB 时按最久未用继续删。keep 永不删。"""
+    now = time.time() if now is None else now
+    removed = 0
+    entries = []
+    for path in directory.glob("*.txt"):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if keep is not None and path == keep:
+            entries.append((stat.st_mtime, stat.st_size, path))
+            continue
+        if now - stat.st_mtime > EVIDENCE_CACHE_MAX_AGE_SECONDS:
+            for victim in (path, path.with_suffix(".json")):
+                try:
+                    victim.unlink()
+                except OSError:
+                    pass
+            removed += 1
+            continue
+        entries.append((stat.st_mtime, stat.st_size, path))
+    total = sum(size for _, size, _ in entries)
+    for _, size, path in sorted(entries):
+        if total <= EVIDENCE_CACHE_MAX_BYTES:
+            break
+        if keep is not None and path == keep:
+            continue
+        for victim in (path, path.with_suffix(".json")):
+            try:
+                victim.unlink()
+            except OSError:
+                pass
+        total -= size
+        removed += 1
+    return {"removed": removed, "total_bytes": total}
+
+
+def download_session_export(config: Config, session_id: str, *, project_id: str, user_id: str,
+                            agent_id: str, query: Dict[str, Any], etag: Optional[str],
+                            target: Path) -> Tuple[int, Dict[str, str]]:
+    """GET /v1/sessions/{id}/export 流式写入 target（gzip 透明解压）；304 返回 (304, headers) 不写文件。"""
+    client = HubClient(replace(config, timeout_seconds=max(config.timeout_seconds, EVIDENCE_PULL_MIN_TIMEOUT_SECONDS)))
+    path = "/v1/sessions/%s/export" % urllib.parse.quote(session_id, safe=":._-")
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    headers = client.headers(project_id, user_id, agent_id=agent_id)
+    headers["Accept"] = "text/plain, application/json"
+    headers["Accept-Encoding"] = "gzip"
+    if etag:
+        headers["If-None-Match"] = etag
+    request = urllib.request.Request(client.config.hub_url + path, method="GET", headers=headers)
+    try:
+        response = client.opener.open(request, timeout=client.config.timeout_seconds)
+    except urllib.error.HTTPError as error:
+        if error.code == 304:
+            return 304, {str(k).lower(): str(v) for k, v in error.headers.items()}
+        raise http_error_to_hub_error(error)
+    except (urllib.error.URLError, OSError) as error:
+        reason = getattr(error, "reason", error)
+        raise HubError(str(reason), error_code="NETWORK_ERROR", retryable=True,
+                       transport=transport_diagnostics(reason, client.config.hub_url, path))
+    with response:
+        response_headers = {str(k).lower(): str(v) for k, v in response.headers.items()}
+        stream = response
+        if response_headers.get("content-encoding", "").lower() == "gzip":
+            stream = gzip.GzipFile(fileobj=response)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(dir=str(target.parent), suffix=".part")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                while True:
+                    block = stream.read(1024 * 1024)
+                    if not block:
+                        break
+                    handle.write(block)
+            os.replace(temp_name, target)
+        except BaseException:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+            raise
+    return getattr(response, "status", 200), response_headers
+
+
+def command_evidence_pull(args: argparse.Namespace, config: Config) -> int:
+    """整会话导出到本地缓存，只输出路径与统计，正文不进上下文；之后用 rg/grep 按需查。"""
+    started = time.monotonic()
+    session_id = (args.session_id or "").strip()
+    trace: Dict[str, Any] = {"session_id": session_id, "ref": args.ref, "json": bool(args.json)}
+    if not HUB_IDENTIFIER_RE.fullmatch(session_id):
+        print("memory hook evidence pull: invalid session id", file=sys.stderr)
+        trace_event(config, "evidence_pull", {**trace, "outcome": "invalid_argument", "exit_code": 1})
+        return 1
+    try:
+        profile, _, requester = _evidence_scope(args, config)
+        project_id, agent_id = experience_request_scope(session_id, args.project, config)
+        directory = evidence_cache_dir()
+        base = directory / evidence_cache_name(session_id)
+        target, meta_path = base.with_suffix(".txt"), base.with_suffix(".json")
+        meta: Dict[str, Any] = {}
+        if target.exists() and meta_path.exists() and not args.refresh:
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = {}
+        query: Dict[str, Any] = {}
+        if requester:
+            query["requester_session_id"] = requester
+        if args.ref:
+            query["retrieval_id"] = args.ref
+        status, headers = download_session_export(
+            config, session_id, project_id=project_id, user_id=profile.user_id, agent_id=agent_id,
+            query=query, etag=meta.get("etag") if meta else None, target=target)
+        cached = status == 304
+        if not cached:
+            meta = {
+                "session_id": session_id, "etag": headers.get("etag"),
+                "session_version": headers.get("x-session-version"),
+                "steps": headers.get("x-export-steps"), "sha256": headers.get("x-export-sha256"),
+                "fetched_at": _iso_timestamp(time.time()),
+            }
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        os.utime(target, None)
+        prune = prune_evidence_cache(directory, keep=target)
+        size = target.stat().st_size
+        result = {"outcome": "cached" if cached else "downloaded", "path": target.as_posix(),
+                  "bytes": size, "session_version": meta.get("session_version"),
+                  "steps": meta.get("steps"), "cache_removed": prune["removed"]}
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print("会话全文已%s到本地（%d 字节，%s 步，版本 %s），正文未输出：" % (
+                "复用缓存" if cached else "下载", size, meta.get("steps") or "?", meta.get("session_version") or "?"))
+            print(target.as_posix())
+            print('按需查：rg -n "<关键词>" "%s"；看某步：rg -n -A 40 "^### step <step_id> " "%s"'
+                  % (target.as_posix(), target.as_posix()))
+            print("每步以「### step <step_id> seq= kind= role= ts= ok=」开头；历史记录，须与当前代码核对。")
+        trace.update(outcome=result["outcome"], bytes=size, steps=meta.get("steps"),
+                     cache_removed=prune["removed"], cache_total_bytes=prune["total_bytes"])
+        code = 0
+    except Exception as error:
+        code, fields = _evidence_error("pull", error, args.json)
+        trace.update(fields)
+    trace["exit_code"] = code
+    trace["duration_ms"] = int((time.monotonic() - started) * 1000)
+    trace_event(config, "evidence_pull", trace)
+    return code
+
+
 def command_evidence(args: argparse.Namespace, config: Config) -> int:
     if args.evidence_command == "search":
         return command_evidence_search(args, config)
+    if args.evidence_command == "pull":
+        return command_evidence_pull(args, config)
     return command_evidence_read(args, config)
 
 
@@ -6311,6 +6491,15 @@ def build_parser() -> argparse.ArgumentParser:
     evidence_read.add_argument("--json", action="store_true")
     evidence_read.add_argument("--source", choices=HUB_SESSION_SOURCES)
     evidence_read.add_argument("--user-id")
+    evidence_pull = evidence_commands.add_parser(
+        "pull", help="整会话全文导出到本地缓存（只输出路径），之后用 rg/grep 按需查")
+    evidence_pull.add_argument("session_id")
+    evidence_pull.add_argument("--refresh", action="store_true", help="忽略缓存重新下载")
+    evidence_pull.add_argument("--project", help="缺省从 session id 解析")
+    evidence_pull.add_argument("--ref", help="召回的 retrieval_id（埋点关联）")
+    evidence_pull.add_argument("--json", action="store_true")
+    evidence_pull.add_argument("--source", choices=HUB_SESSION_SOURCES)
+    evidence_pull.add_argument("--user-id")
     flush = commands.add_parser("flush")
     flush.add_argument("--limit", type=int, default=100)
     configure = commands.add_parser("configure")

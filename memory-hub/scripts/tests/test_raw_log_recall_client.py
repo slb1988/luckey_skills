@@ -1,11 +1,14 @@
-"""原始日志回源（R 路线）客户端：search/recall 回源小节、evidence search/read 子命令。"""
+"""原始日志回源（R 路线）客户端：search/recall 回源小节、evidence search/read/pull 子命令。"""
 
+import gzip
 import io
+import threading
 import json
 import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +22,7 @@ from memory_hook import (
     command_evidence,
     command_search,
     evidence_since,
+    prune_evidence_cache,
     render_raw_log_section,
 )
 
@@ -210,6 +214,110 @@ class EvidenceCommandTest(unittest.TestCase):
         self.assertIsNone(evidence_since(None))
         self.assertEqual(evidence_since("2026-12-01T00:00:00Z"), "2026-12-01T00:00:00Z")
         self.assertRegex(evidence_since("12h"), r"Z$")
+
+
+EXPORT_TEXT = "### step s1 seq=1 kind=command role=- ts=t ok=false\nP4PORT=x make\nboom\n### step s2 seq=2 kind=message role=assistant ts=t ok=-\n修好了\n"
+
+
+class EvidencePullTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Path(self.tmp.name) / "cache"
+        self.requests = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                outer.requests.append({"path": self.path, "headers": dict(self.headers)})
+                if self.headers.get("If-None-Match") == '"v1"':
+                    self.send_response(304)
+                    self.send_header("ETag", '"v1"')
+                    self.end_headers()
+                    return
+                body = gzip.compress(EXPORT_TEXT.encode("utf-8"))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("ETag", '"v1"')
+                self.send_header("X-Session-Version", "3")
+                self.send_header("X-Export-Steps", "2")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.config = Config(
+            hub_url="http://127.0.0.1:%d" % self.server.server_address[1], default_user_id="user-a",
+            agent_id="claude", archive_project_id="agent-history", api_key=None, timeout_seconds=8,
+            state_dir=Path(self.tmp.name))
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def pull(self, *extra):
+        stdout = io.StringIO()
+        with patch.dict(os.environ, {"MEMORY_HUB_EVIDENCE_CACHE_DIR": str(self.cache),
+                                     "CLAUDE_CODE_SESSION_ID": "sess-1"}, clear=False), \
+                patch("memory_hook.request_user_profile", return_value=UserProfile("user-a", "A", "s")), \
+                patch("memory_hook.project_id_for_cwd", return_value="cwd-project"), \
+                redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+            code = command_evidence(build_parser().parse_args(
+                ["evidence", "pull", "pi:memory-hub:abc", "--json", "--ref", "ret-1", *extra]), self.config)
+        return code, json.loads(stdout.getvalue())
+
+    def test_download_then_cached_and_no_body_in_output(self):
+        code, first = self.pull()
+        self.assertEqual(code, 0)
+        self.assertEqual(first["outcome"], "downloaded")
+        path = Path(first["path"])
+        self.assertEqual(path.read_text(encoding="utf-8"), EXPORT_TEXT)
+        self.assertEqual(first["steps"], "2")
+        self.assertNotIn("boom", json.dumps(first, ensure_ascii=False))
+        request = self.requests[0]
+        self.assertTrue(request["path"].startswith("/v1/sessions/pi:memory-hub:abc/export?"))
+        self.assertIn("retrieval_id=ret-1", request["path"])
+        self.assertEqual(request["headers"].get("X-Project-Id"), "memory-hub")
+        code, second = self.pull()
+        self.assertEqual(second["outcome"], "cached")
+        self.assertEqual(self.requests[1]["headers"].get("If-None-Match"), '"v1"')
+        self.assertEqual(Path(second["path"]).read_text(encoding="utf-8"), EXPORT_TEXT)
+        code, third = self.pull("--refresh")
+        self.assertEqual(third["outcome"], "downloaded")
+        self.assertIsNone(self.requests[2]["headers"].get("If-None-Match"))
+
+    def test_prune_by_age_and_total(self):
+        self.cache.mkdir(parents=True)
+        old, recent, keep = (self.cache / n for n in ("old.txt", "recent.txt", "keep.txt"))
+        for p in (old, recent, keep):
+            p.write_text("x" * 10)
+        now = 10 * 86400
+        os.utime(old, (now - 8 * 86400, now - 8 * 86400))
+        os.utime(recent, (now - 60, now - 60))
+        os.utime(keep, (now - 9 * 86400, now - 9 * 86400))
+        with patch("memory_hook.EVIDENCE_CACHE_MAX_BYTES", 15):
+            result = prune_evidence_cache(self.cache, keep=keep, now=now)
+        self.assertFalse(old.exists())
+        self.assertTrue(keep.exists())
+        self.assertFalse(recent.exists())
+        self.assertEqual(result["removed"], 2)
+
+
+class ClippedHintTest(EvidenceCommandTest):
+    def test_search_prints_pull_hint_for_clipped_sessions(self):
+        result = {"hits": [{"session_id": "pi:memory-hub:abc", "step_id": "s1", "kind": "command",
+                            "ts": "t", "score": -1, "snippet": "x", "session_clipped": True},
+                           {"session_id": "pi:memory-hub:def", "step_id": "s2", "kind": "message",
+                            "ts": "t", "score": -1, "snippet": "y", "session_clipped": False}],
+                  "more": False, "index_complete": True}
+        _, _, out, _ = self.invoke(["evidence", "search", "x y", "--ref", "ret-1"], result=result)
+        self.assertIn("evidence pull pi:memory-hub:abc --ref ret-1", out)
+        self.assertNotIn("evidence pull pi:memory-hub:def", out)
 
 
 if __name__ == "__main__":

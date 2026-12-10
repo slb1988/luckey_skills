@@ -233,8 +233,11 @@ Pi 的 `memory_persona_card` 工具可按需读取 Hub canonical card，不提�
 
 做法：`evidence search "<2-4 个具体词>" --ref <retrieval_id>`（标识符、报错原文、文件名；含标点写成双引号短语，
 中文词至少 2 字；可加 `--kind command|test|message`、`--since 7d`、`--session <id>` 多跳），再
-`evidence read <session_id> <step_id> --ref <retrieval_id>` 读前后文。命令原样写在小节末尾。`index_complete=False`
-时重试一次。回源原文是历史记录（已脱敏），可能已被推翻，**必须与当前代码核对后再用**，不要整段粘贴原始日志。
+`evidence read <session_id> <step_id> --ref <retrieval_id>` 读前后文（只看一两步时用）。要翻的多、或 search 提示
+「会话索引不完整（超长被裁剪）」时，用 `evidence pull <session_id>` 把整会话全文下载到本地缓存（只输出路径，正文不进
+上下文），再 `rg -n "<词>" <路径>` 按需查；每步以 `### step <step_id> …` 开头，可直接用 search 命中的 step_id 定位。
+缓存在 `~/.cache/memory-hub/evidence/`（`MEMORY_HUB_EVIDENCE_CACHE_DIR` 可改），7 天未用或总量超 2GB 自动清理；
+`--refresh` 强制重下。命令原样写在小节末尾。`index_complete=False` 时重试一次。回源原文是历史记录（已脱敏），可能已被推翻，**必须与当前代码核对后再用**，不要整段粘贴原始日志。
 端点未开启时命令返回「服务端未开启原始日志回源」，不要重试。`MEMORY_HUB_RAW_LOG_HINT=0` 关小节渲染。
 设计与灰度：memory-hub `docs/RAW_LOG_RECALL.md`。
 
