@@ -1,379 +1,225 @@
 [
  {
-  "memory_id": "01a25661-fb55-7116-a659-13edd0d33d76",
-  "session_id": "pi:obsidianvault:01a2564f-6155-7120-be38-07c894abd7a7",
+  "memory_id": "01a26045-5063-7a63-8592-29ef760968dc",
+  "session_id": "pi:obsidianvault:01a26038-4e81-71fb-b4fe-fbd548caae52",
   "session_version": null,
   "scope_type": "project",
   "group_id": "project:obsidianvault",
-  "status": "review",
-  "memory_status": "pending_extraction",
+  "status": "approved",
+  "memory_status": "submitted",
   "preview_attempts": 0,
-  "updated_at": "2026-12-08T16:01:16.877327Z",
-  "snapshot_token": "rs1:d50826119757ca75aa7823b1ad6a45d2c4a9b0ba8f6ab3180ed3b3f65c07c2c9",
-  "review_id": "01a25662-7c08-7190-a30e-ca50e2beadd0",
+  "updated_at": "2026-12-10T16:10:30.666371Z",
+  "snapshot_token": "rs1:135a59fb9d6869797c64326b87a6ca69657ed52399b19fcbd7877b5ebbaac6f3",
+  "review_id": "01a26046-3777-7c58-9cff-97a5091286a2",
   "project_id": "obsidianvault",
   "memory_type": "session_summary",
-  "summary": "# 多跳链式配置：AWS首尔（VLESS+Reality，第一跳翻墙）→ SS-韩国-41213（最终出口） # mihomo v1.19 已移除 relay ",
-  "created_at": "2026-12-08T16:00:22.535898Z",
-  "entity_count": 4,
-  "edge_count": 2,
+  "summary": "微信 好像聊天信息用到了 fts ，帮我用 rea 或者 网络上别的方法，帮我找出 FTS5 索引 是怎么做的，具体怎么分词的，我需要参考学习下",
+  "created_at": "2026-12-10T14:05:44.159264Z",
+  "entity_count": 6,
+  "edge_count": 6,
   "novelty": {
    "status": "completed",
-   "admission": "evolution",
-   "rationale": "新记忆确认了 SS 服务器不可用与 mihomo v1.19 移除 relay 的既有结论，并取代了 rank9 中'SS 节点质量相当好'的过期可用性状态；同时新增历史候选未覆盖的已验证事实：本机出口路径对非 CN 目标 80/443/22 端口存在透明拦截、41213 等高端口为透传，以及 CONNECT 隧道做 SS AEAD 握手交叉验证的排障方法。"
+   "admission": "novel",
+   "rationale": "新记忆首次给出微信端 FTS5 索引的具体实现事实（wcdb_verbatim/wcdb_pinyin 分词器注册、OneOrBinaryTokenizer 的逐字符分词规则、AutoMergeFTSIndex 等），候选1/3/4/7 讨论的是 memory-hub 自身的 trigram 索引与查询改写，候选5 是微信数据库加密参数，主体与属性均不同，无任何候选覆盖这些长期事实。"
   },
-  "distilled_content": "用户目标：配置 mihomo 多跳链式代理：AWS首尔（VLESS+Reality，第一跳翻墙）→ SS-韩国（最终出口）。mihomo v1.19 已移除 relay 分组，链式须用 dialer-proxy 让 SS 节点经 AWS首尔 拨出。配置包含 VLESS 节点（uuid: <REDACTED>，reality public-key: <REDACTED>，short-id: <REDACTED>）与 SS 节点（aes-256-gcm，password: <REDACTED>）。\n会话结果：用 mihomo v1.19.33 二进制起一次性实例逐字验证配置：SS 直连 connection refused（RST 在韩国 RTT 内返回）；AWS转SS 链式中 VLESS 第一跳成功但第二跳隧道被对端关闭；AWS首尔 单跳正常。另通过 CONNECT 隧道做 SS AEAD 握手交叉验证，结果一致。结论：该 SS 服务器当前不可用，按'不通不装'未安装。\n附带发现（已验证）：本机出口路径上非 CN 目标的 80/443/22 端口被透明拦截（死 IP 1.2.3.4:443 也能 4ms '连通'，而 baidu 真实 34ms）；41213 等高端口为透传，RST 结果可信。后续排障时不能凭 80/443/22 的'连通'判断目标真实可达。",
+  "distilled_content": "首个用户目标：微信 好像聊天信息用到了 fts ，帮我用 rea 或者 网络上别的方法，帮我找出 FTS5 索引 是怎么做的，具体怎么分词的，我需要参考学习下。最近用户目标：微信 好像聊天信息用到了 fts ，帮我用 rea 或者 网络上别的方法，帮我找出 FTS5 索引 是怎么做的，具体怎么分词的，我需要参考学习下。会话结果：调查完成。结论先行：**微信聊天搜索 = SQLite FTS5 虚表 + 自研分词器，数据库层就是腾讯开源的 WCDB（Tencent/wcdb)**，我直接把它的分词器源码拉下来读了，下面按「索引怎么建、词怎么分」讲清楚。 ## 本机二进制证据 `/Applications/WeChat.app/Contents/Resources/wechat.dylib`(350 MB，真身所在）字符串中确认： - `fts5` / `fts5_api` / `bm25` — 内嵌 SQLite FTS5 - `wcdb_one_or_bina…`、`WCDB`、`wcdb_verbati…`、`wcdb_pin…`、`need_symbol`、`WCDB.MergeIndex` — WCDB 的自定义分词器和 FTS 索引自动合并模块都在里面 ## 索引是怎么做的 WCDB 启动时（`src/common/core/CommonCore.cpp`）通过 `fts5_api` 往 SQLite 注册自定义 tokenizer module: | 注册名 | FTS 版本 | 实现类 | 用途 | |---|---|---|---| | `wcdb_verbatim` | **FTS5** | `OneOrBinaryTokenizer` | 正文搜索（聊天消息） | | `wcdb_pinyin` | **FTS5** | `PinyinTokenizer` | 拼音/首字母搜索（联系人） | | `wcdb_one_or_binary` / `WCDB` | FTS3 | `OneOrBinaryTokenizer` | 旧版兼容 | | `mmicu` | FTS3 | `MMICUTokenizer` | 仅 Android | 另有 FTS5 辅助函数 `substring_match_info`（多字段拼接成一列时精确定位命中位置，用于高亮/排序）和 `AutoMergeFTSIndexConfig`（二进制里的 `WCDB.MergeIndex`，自动合并 FTS 索引段，控制索引膨胀）。 建表由 WCDB ORM 生成，等价于： ```sql CREATE VIRTUAL TABLE msg_fts USING fts5(content, tokenize='wcdb_verbatim'); ``` ## 分词具体怎么切（`src/common/core/fts/tokenizer/OneOrBinaryTokenizer.cpp`) 对 UTF-8 输入逐字符分类：`BMP字母 / BMP数字 / 符号 / 其它（含中日韩） / 辅助平面`。规则： 1. **连续 ASCII 字母** → 一个英文词，转小写 + **Porter stemming**（词干化，可用 `skip_stemming` 参数关闭） 2. **连续数字** → 一个数字 token 3. **符号** → 默认丢弃（`need_symbol` 参数可保留） 4. **其它字符（中文、日文、emoji 等）→ 每个字一个 token**（开源版里 `m_needBinary` 恒为 false，类名里的 \"Binary\"(bigram）路径未启用） 5. 每个 tok",
   "proposed": {
    "entities": [
     {
-     "name": "mihomo",
-     "type": "Tool",
-     "summary": "代理工具。v1.19 已移除 relay 分组，多跳链式代理须改用 dialer-proxy 让下游节点经上游节点拨出。用户目标配置为两级链式：AWS首尔（VLESS+Reality，第一跳翻墙）→ SS-韩国（aes-256-gcm，最终出口）；凭据类字段（uuid、public-key、short-id、password）不入图。"
-    },
-    {
-     "name": "dialer-proxy",
+     "name": "wechat-message-search",
      "type": "Concept",
-     "summary": "mihomo 的链式代理机制：v1.19 移除 relay 分组后，通过 dialer-proxy 让 SS 节点经 AWS首尔 VLESS 节点拨出以实现多跳链式代理。"
+     "summary": "微信聊天消息搜索的实现方案：数据库层为腾讯开源的 WCDB（Tencent/wcdb），在 SQLite 之上通过 FTS5 虚表做正文索引，并注册了自定义分词器。二进制字符串证据确认其内嵌 fts5/bm25 与 WCDB 自定义 tokenizer。建表由 WCDB ORM 生成，等价于 CREATE VIRTUAL TABLE msg_fts USING fts5(content, tokenize='wcdb_verbatim')。"
     },
     {
-     "name": "proxy-install-gating",
-     "type": "Decision",
-     "summary": "“不通不装”原则的应用实例：用 mihomo v1.19.33 二进制起一次性实例逐字验证配置——SS 直连 connection refused（RST 在韩国 RTT 内返回），AWS转SS 链式中 VLESS 第一跳成功但第二跳隧道被对端关闭，AWS首尔 单跳正常，并经 CONNECT 隧道 SS AEAD 握手交叉验证一致；据此判定该 SS 服务器当前不可用，未安装该链式配置。"
-    },
-    {
-     "name": "local-egress-port-interception",
-     "type": "Convention",
-     "summary": "已验证的排障知识：本机出口路径上非 CN 目标的 80/443/22 端口被透明拦截（死 IP 1.2.3.4:443 也能 4ms“连通”，而 baidu 真实 34ms）；41213 等高端口为透传，RST 结果可信。后续排障不能凭 80/443/22 的“连通”判断目标真实可达。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "mihomo",
-     "target": "dialer-proxy",
-     "name": "USES",
-     "fact": "mihomo v1.19 已移除 relay 分组，链式代理须用 dialer-proxy 让 SS 节点经 AWS首尔（VLESS+Reality）节点拨出。"
-    },
-    {
-     "source": "proxy-install-gating",
-     "target": "mihomo",
-     "name": "APPLIES_TO",
-     "fact": "按“不通不装”原则，经一次性实例验证与 CONNECT 隧道交叉验证确认 SS-韩国 出口当前不可用后，未安装该 mihomo 链式代理配置。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "mihomo",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "0e94b37c-9089-4284-9fa3-02e72e8537aa",
-        "canonical_name": "mihomo",
-        "match_basis": "exact",
-        "created_at": "2026-08-28T15:45:20.500570000+00:00",
-        "group_id": "project:obsidianvault",
-        "summary": "mihomo 是 clash 代理核心，提供命名管道 API，可在运行时用脚本逐个切换分组节点并实测连通性，无需重启。clash verge rev 使用 mihomo 作为代理核心，用户通过 clash verge rev 管理 mihomo 核心与订阅。mihomo 的命名管道 API 支持运行时动态切换分组节点进行连通性测试。\nlark-sync 的本机流量经 mihomo TUN 栈，排查"
-       }
-      ]
-     },
-     {
-      "input_name": "dialer-proxy",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "proxy-install-gating",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "local-egress-port-interception",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [
-   {
-    "check": "sensitive_pattern",
-    "severity": "escalate",
-    "detail": "命中敏感模式：口令赋值"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "命中敏感模式：口令赋值"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a2522d-4923-7a92-a821-fdc15f2ba31f",
-  "session_id": "claude:minimind:eeb065f3-fb65-4c3b-b736-ecf85a49e96a",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:minimind",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:35:30.643949Z",
-  "snapshot_token": "rs1:e89847061bbcacefe98c0e3a9bceb23bfa093bc47c509b00325e333c8472477c",
-  "review_id": "01a25237-8b62-797a-a414-d2063344ac72",
-  "project_id": "minimind",
-  "memory_type": "dream_experience",
-  "summary": "MiniMind 开发环境：RTX 5070（12GB）算力够用，显存是瓶颈",
-  "created_at": "2026-12-07T20:35:01.510714Z",
-  "entity_count": 3,
-  "edge_count": 3,
-  "novelty": {
-   "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆的每个有长期价值的事实——34.9 TFLOPS 约为 62 TFLOPS 峰值的 56% 属正常、5070 与 3090 同档可直接参考 README 耗时、预训练 2.5~3 小时/SFT 3.5 小时每轮、12GB 显存是扩展上限需降 batch 或梯度累积、MFU 仅 20%~40%、训练占用显卡时基准测试会偏低至约 29 TFLOPS 需空闲复测——均已在候选 rank 1 的会话结果中原样陈述，无任何新增条件、边界、原因或纠正；rank 10 与 rank 4 也分别重复了其中训练耗时与 TFLOPS 部分。"
-  },
-  "distilled_content": "用户的 MiniMind 训练环境为 Windows + RTX 5070（12GB 显存），PyTorch 正确识别。bf16 矩阵乘法实测 34.9 TFLOPS，约为理论峰值（~62 TFLOPS，FP32 累加下半速口径）的 56%，属正常水平；5070 与 3090 同一档，MiniMind README 的 3090 训练耗时可直接参考。实测：预训练 1 epoch 约 2.5～3 小时，SFT 约 3.5 小时/epoch。12GB 显存是扩展上限：加大层数/维度（L5 实验）或增大 batch 时先耗尽显存，需降 batch_size 或用梯度累积。小模型训练 MFU 一般仅 20%～40%，提升算力对提速帮助有限。另注意：训练进程在跑时（GPU 利用率 99%、显存占用 10.7GB）做基准测试会互相抢卡导致结果偏低（复测只得 ~29 TFLOPS），需等显卡空闲再测。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "minimind",
+     "name": "wcdb",
      "type": "Project",
-     "summary": "MiniMind 小模型训练项目，训练环境为 Windows + RTX 5070（12GB 显存），PyTorch 正确识别显卡。实测预训练 1 epoch 约 2.5～3 小时，SFT 约 3.5 小时/epoch。小模型训练 MFU 一般仅 20%～40%，提升算力对提速帮助有限。",
-     "suggested_canonical": "MiniMind"
+     "summary": "腾讯开源的数据库层（Tencent/wcdb），构建于 SQLite 之上。启动时通过 fts5_api 向 SQLite 注册自定义 tokenizer module：wcdb_verbatim（FTS5，正文搜索）、wcdb_pinyin（FTS5，拼音/首字母联系人搜索）、wcdb_one_or_binary/WCDB（FTS3 旧版兼容）、mmicu（FTS3，仅 Android）；另提供 FTS5 辅助函数 substring_match_info 与索引自动合并配置 AutoMergeFTSIndexConfig。"
     },
     {
-     "name": "rtx-5070",
+     "name": "OneOrBinaryTokenizer",
      "type": "Tool",
-     "summary": "RTX 5070 GPU（12GB 显存）。bf16 矩阵乘法实测 34.9 TFLOPS，约为理论峰值（~62 TFLOPS，FP32 累加下半速口径）的 56%，属正常水平；与 3090 同一档，MiniMind README 的 3090 训练耗时可直接参考。",
-     "suggested_canonical": "RTX 5070"
+     "summary": "WCDB 的 FTS5 正文分词器（仓库相对路径 src/common/core/fts/tokenizer/OneOrBinaryTokenizer.cpp），注册名为 wcdb_verbatim。对 UTF-8 输入逐字符分类：连续 ASCII 字母合并为一个词、转小写并做 Porter stemming（可用 skip_stemming 参数关闭）；连续数字为一个 token；符号默认丢弃（need_symbol 参数可保留）；其它字符（中文、日文、emoji 等）每字一个 token；开源版 m_needBinary 恒为 false，bigram 路径未启用。"
     },
     {
-     "name": "gpu-benchmark-on-idle-gpu",
-     "type": "Convention",
-     "summary": "GPU 基准测试必须等显卡空闲后进行：训练进程运行中（GPU 利用率 99%、显存占用 10.7GB）做基准会互相抢卡导致结果偏低（RTX 5070 复测仅 ~29 TFLOPS，空闲时为 34.9 TFLOPS）。"
+     "name": "PinyinTokenizer",
+     "type": "Tool",
+     "summary": "WCDB 的 FTS5 拼音分词器，注册名为 wcdb_pinyin，用于拼音/首字母搜索（联系人场景）。"
+    },
+    {
+     "name": "substring_match_info",
+     "type": "Tool",
+     "summary": "WCDB 提供的 FTS5 辅助函数，在多字段拼接成一列时精确定位命中位置，用于搜索高亮与排序。"
+    },
+    {
+     "name": "WCDB.MergeIndex",
+     "type": "Tool",
+     "summary": "WCDB 的 FTS 索引自动合并模块（对应源码 AutoMergeFTSIndexConfig），自动合并 FTS 索引段以控制索引膨胀。"
     }
    ],
    "edges": [
     {
-     "source": "minimind",
-     "target": "rtx-5070",
+     "source": "wechat-message-search",
+     "target": "wcdb",
      "name": "USES",
-     "fact": "MiniMind 训练环境使用 Windows + RTX 5070（12GB 显存），PyTorch 正确识别该卡；5070 与 3090 算力同档，README 中 3090 的训练耗时可直接参考。"
+     "fact": "微信聊天消息搜索的数据库层是腾讯开源的 WCDB（Tencent/wcdb），该结论由助手在本机二进制字符串中确认 fts5/bm25 与 WCDB 自定义 tokenizer 符号后得出。"
     },
     {
-     "source": "rtx-5070",
-     "target": "minimind",
-     "name": "CONFIGURES",
-     "fact": "12GB 显存是 MiniMind 训练的扩展上限：加大层数/维度（L5 实验）或增大 batch 时会先耗尽显存，需降低 batch_size 或使用梯度累积。"
+     "source": "wcdb",
+     "target": "OneOrBinaryTokenizer",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 在启动时（仓库相对路径 src/common/core/CommonCore.cpp）通过 fts5_api 把 OneOrBinaryTokenizer 注册为 FTS5 分词器 wcdb_verbatim，用于聊天消息正文搜索。"
     },
     {
-     "source": "gpu-benchmark-on-idle-gpu",
-     "target": "rtx-5070",
-     "name": "APPLIES_TO",
-     "fact": "对 RTX 5070 做基准测试需等显卡空闲：训练进程运行时（GPU 利用率 99%、显存占用 10.7GB）复测 bf16 仅得 ~29 TFLOPS，低于空闲实测的 34.9 TFLOPS。"
+     "source": "wcdb",
+     "target": "PinyinTokenizer",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 把 PinyinTokenizer 注册为 FTS5 分词器 wcdb_pinyin，用于拼音/首字母搜索（联系人）。"
+    },
+    {
+     "source": "wcdb",
+     "target": "substring_match_info",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 提供 FTS5 辅助函数 substring_match_info，在多字段拼接成一列时精确定位命中位置，用于高亮与排序。"
+    },
+    {
+     "source": "wcdb",
+     "target": "WCDB.MergeIndex",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 的 WCDB.MergeIndex（源码 AutoMergeFTSIndexConfig）自动合并 FTS 索引段，以控制索引膨胀。"
+    },
+    {
+     "source": "wechat-message-search",
+     "target": "OneOrBinaryTokenizer",
+     "name": "USES",
+     "fact": "微信聊天消息正文索引的建表由 WCDB ORM 生成，等价于 CREATE VIRTUAL TABLE msg_fts USING fts5(content, tokenize='wcdb_verbatim')，即使用 OneOrBinaryTokenizer 分词。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "minimind",
-      "status": "casefold",
+      "input_name": "wechat-message-search",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "wcdb",
+      "status": "exact",
       "candidates": [
        {
-        "uuid": "954cdcb6-8e7a-4025-8c92-121694f59de3",
-        "canonical_name": "MiniMind",
-        "match_basis": "casefold",
-        "created_at": "2026-11-22T12:49:27.203437000+00:00",
-        "group_id": "project:minimind",
-        "summary": "MiniMind 是小参数 LLM 训练学习项目（约 6400 万参数，仓库根含 trainer/、learn/、scripts/、model/），覆盖分词→预训练→SFT→LoRA→DPO/RL 全流程。用户已完成预训练（trainer/train_pretrain.py，2.5～3 小时/epoch）、全量 SFT（trainer/train_full_sft.py，接续预训练权重，初始 lo"
+        "uuid": "579c5238-068e-458f-b5bc-f97d0d6d2374",
+        "canonical_name": "wcdb",
+        "match_basis": "exact",
+        "created_at": "2026-12-01T20:38:24.559558000+00:00",
+        "group_id": "project:obsidianvault",
+        "summary": "微信 4.x 的数据库存储目录 db_storage（Windows 与 macOS 均在 xwechat_files/<wxid>/db_storage）不再使用 SQLCipher 3 标准参数，改用微信自家数据库库 WCDB。\n微信 4.x 的 db_storage 使用的 WCDB 采用 SQLCipher 4 参数加密：kdf_iter=256000、HMAC-SHA512，并有 sql"
        }
       ]
      },
      {
-      "input_name": "rtx-5070",
-      "status": "suspected",
-      "candidates": [
-       {
-        "uuid": "182b5663-339a-4573-9225-b1da5ed5fa02",
-        "canonical_name": "RTX 5070",
-        "match_basis": "suspected",
-        "created_at": "2026-11-22T12:49:27.203636000+00:00",
-        "group_id": "project:minimind",
-        "summary": "据称在 RTX 5070 上跑一轮 MiniMind 预训练约 1～2 小时；会话中还提到用户的 GPU 为 RTX 5070（助手转述，未在本次正文中由用户直接确认）。\n入门路线第 0 关为装 PyTorch 验证 GPU（会话结束时 PyTorch 仍在后台下载，GPU 验证未完成）；用户已购买《动手学深度学习》PyTorch 版纸质书。\nminimind-learning 项目的既定下一步（"
-       }
-      ]
+      "input_name": "OneOrBinaryTokenizer",
+      "status": "new",
+      "candidates": []
      },
      {
-      "input_name": "gpu-benchmark-on-idle-gpu",
+      "input_name": "PinyinTokenizer",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "substring_match_info",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "WCDB.MergeIndex",
       "status": "new",
       "candidates": []
      }
     ]
    }
   },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
+  "flags": [],
   "suggestion": {
-   "action": "escalate",
-   "auto": false,
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
    "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
+    "确定性检查全过"
+   ]
   }
  },
  {
-  "memory_id": "01a2522c-e58c-7885-b7a4-2d5630a7d3db",
-  "session_id": "claude:maindev:c8254ac6-57b4-417e-ae0a-f35792690e14",
+  "memory_id": "01a25e1d-8f1c-7c0a-a1c2-f57215a2fb82",
+  "session_id": "claude:memory-hub:c7cb83ad-0bf7-4c4d-b315-318f6178d77c",
   "session_version": null,
   "scope_type": "project",
-  "group_id": "project:maindev",
+  "group_id": "project:memory-hub",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:33:05.124002Z",
-  "snapshot_token": "rs1:8c61884e4b3bf618a093c0452bcfa14c41d13b442bfa6a478f86761496b8916e",
-  "review_id": "01a25235-45f7-7b2c-821c-ed659543fde2",
-  "project_id": "maindev",
-  "memory_type": "dream_experience",
-  "summary": "skill routing 审计基线：unreal-cpp-workflow 连续 4 期 precision 最差，主因是多选非漏选",
-  "created_at": "2026-12-07T20:32:32.734880Z",
-  "entity_count": 4,
-  "edge_count": 3,
+  "updated_at": "2026-12-10T04:03:03.907103Z",
+  "snapshot_token": "rs1:13d8aff65dd8f0b98220c87a9da1a1a7b22a7895a10c34e905e255167571fe99",
+  "review_id": "01a25e1d-c7af-72af-8613-7a19694e8305",
+  "project_id": "memory-hub",
+  "memory_type": "session_summary",
+  "summary": "Please carry out this task from my Orca coordinator by following the brief I pas",
+  "created_at": "2026-12-10T04:02:19.392613Z",
+  "entity_count": 2,
+  "edge_count": 1,
   "novelty": {
    "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆陈述的每项长期事实——整体指标（42%/60%/92%）、多选而非漏选的错误模式、unreal-cpp-workflow 连续 4 期最差（precision 0.09）、openspec-explore/main-plugins/teamcity-package-pipeline/engine-engine 的误选精度、main-source-projectlungfishcommandlets 漏选、榜单减少系 30 天窗口滚动而非修复、人工验收 0 例导致回放结论不可靠、engine-engine 记录项目对引擎的修改——均已在候选 1（同一日 2026-11-23 的审计会话总结）中以同等或更详细的形式覆盖，未新增条件、边界、原因或决策。"
+   "admission": "novel",
+   "rationale": "新记忆包含历史候选均未覆盖的长期事实：raw-log recall P1 在 raw-log-recall-p1 worktree 完成、schema 39 按步骤分块且入库前脱敏、后台索引不超过约 5% 占空比、未覆盖时 index_complete=false、新增 POST /v1/sessions/evidence/search 与 GET /v1/sessions/{id}/steps 端点、RAW_LOG_RECALL_MODE/ROLLOUT 开关默认关闭、测试 1763 passed。候选2虽同属 memory-hub 会话总结但讨论 human cards/experience_refs，候选7涉及 search-v2 代理，均不覆盖上述事实，无法构成 CONFIRMS/REFINES 等关系。"
   },
-  "distilled_content": "2026-11-23 routing 审计结果：完全一致率 42%，precision 60%，recall 92%，错误模式是选得太多而非漏选。误选重灾区：unreal-cpp-workflow precision 0.09（连续 4 期最差）、openspec-explore 与 main-plugins precision 0、teamcity-package-pipeline 0.17、engine-engine 0.33。唯一漏选上榜的是 main-source-projectlungfishcommandlets（recall 0.33，prompt 点名其目录文件仍未选中）。注意：榜单减少 9 个 skill 大多是旧误选案例滚出 30 天窗口所致，并非 description 修好；且人工验收确认仍为 0 例，回放测试结论可靠性不足。engine-engine 类 skill 的陷阱：它记录的是项目对引擎的修改而非通用原理，讲引擎源码的 prompt 会误选中它。",
+  "distilled_content": "首个用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_fef7c8302e99 The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。最近用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_fef7c8302e99 The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。会话结果：I've finished P1 of raw-log recall (the R route) in the `raw-log-recall-p1` worktree, and every switch defaults to off. Nothing is committed, pushed or deployed. The full test suite passes: 1763 passed, 4 skipped, up from a baseline of 1742 passed with no earlier failures. **What it does:** - **Raw-log index (schema 39):** each session's latest full log is cut into one chunk per step. Secrets are redacted before anything is stored, and a test checks that five kinds of secret never reach the index. The full files themselves are untouched. - **When the index is built:** a session is queued when it gets a new version and is indexed in the background at no more than about 5% duty cycle. A search that reaches sessions not yet indexed indexes a few on the spot and says so (`index_complete=false`) rather than silently returning partial results. Deleting a session or project deletes its chunks too. - **Two new endpoints:** - `POST /v1/sessions/evidence/search` returns matches with a \"more\" flag, a \"truncated\" flag and the search limits. A query-syntax error comes back with a hint on how to fix it. - `GET /v1/sessions/{id}/steps?around=&window=` reads the redacted steps around a match. - Both use the same access rules as search-v2 and `GET /v1/sessions/{id}`. - **Switches:** `RAW_LOG_RECALL_MODE=off|shadow|on` and `RAW_LOG_RECALL_ROLLOUT=0..100`, bucketed stably on `hash(requester_sessi",
   "proposed": {
    "entities": [
     {
-     "name": "skill-routing",
-     "type": "Concept",
-     "summary": "技能（skill）路由选择机制。2026-11-23 审计结果：完全一致率 42%、precision 60%、recall 92%，错误模式是选得太多而非漏选；误选重灾区还包括 openspec-explore 与 main-plugins（precision 0）、teamcity-package-pipeline（0.17）。注意：榜单减少 9 个 skill 大多是旧误选案例滚出 30 天窗口所致，并非 description 修好；人工验收确认仍为 0 例，回放测试结论可靠性不足。"
+     "name": "raw-log-recall",
+     "type": "Project",
+     "summary": "会话原始日志召回（R 路由）项目。P1 已在 worktree raw-log-recall-p1 中实现，但截至会话结束未提交、未推送、未部署。核心机制：原始日志索引（schema 39）将每个会话的最新完整日志按步骤切成一块，入库前先做机密信息脱敏（有测试验证五类 secret 不进入索引），原始文件不改动；会话出现新版本时入队，后台以不超过约 5% 占空比建立索引，搜索遇到尚未索引的会话会现场补索引少量并返回 index_complete=false 而非静默返回部分结果；删除会话或项目会级联删除其分块。新增端点 POST /v1/sessions/evidence/search（返回 more 与 truncated 标记及搜索限额，查询语法错误附带修复提示）和 GET /v1/sessions/{id}/steps?around=&window=（读取命中位置附近已脱敏的步骤），两者复用 search-v2 与 GET /v1/sessions/{id} 的访问规则。"
     },
     {
-     "name": "unreal-cpp-workflow",
-     "type": "Tool",
-     "summary": "技能（skill）。截至 2026-11-23 routing 审计，precision 仅 0.09，连续 4 期为误选最严重的 skill。"
-    },
-    {
-     "name": "engine-engine",
-     "type": "Tool",
-     "summary": "技能（skill），记录的是项目对引擎的修改而非通用引擎原理；讲引擎源码的 prompt 会误选中它。2026-11-23 routing 审计 precision 0.33。"
-    },
-    {
-     "name": "main-source-projectlungfishcommandlets",
-     "type": "Tool",
-     "summary": "技能（skill），2026-11-23 routing 审计中唯一漏选上榜者（recall 0.33），prompt 点名其目录文件时仍未被选中。",
-     "suggested_canonical": "Main/Source/ProjectLungfishCommandlets/"
+     "name": "raw-log-recall-switches",
+     "type": "Convention",
+     "summary": "raw-log-recall 的灰度开关约定：RAW_LOG_RECALL_MODE=off|shadow|on，RAW_LOG_RECALL_ROLLOUT=0..100，按请求方 session 哈希稳定分桶；P1 完成时所有开关默认关闭（off）。"
     }
    ],
    "edges": [
     {
-     "source": "unreal-cpp-workflow",
-     "target": "skill-routing",
-     "name": "LOW_PRECISION_IN",
-     "fact": "截至 2026-11-23 审计，unreal-cpp-workflow 在 skill routing 中 precision 仅 0.09，连续 4 期为误选重灾区之首。"
-    },
-    {
-     "source": "engine-engine",
-     "target": "skill-routing",
-     "name": "LOW_PRECISION_IN",
-     "fact": "engine-engine 在 2026-11-23 routing 审计中 precision 0.33；它记录的是项目对引擎的修改而非通用引擎原理，因此讲引擎源码的 prompt 会误选中它。"
-    },
-    {
-     "source": "main-source-projectlungfishcommandlets",
-     "target": "skill-routing",
-     "name": "UNDERSELECTED_IN",
-     "fact": "main-source-projectlungfishcommandlets 是 2026-11-23 routing 审计中唯一漏选上榜的 skill（recall 0.33），prompt 点名其目录文件时仍未被选中。"
+     "source": "raw-log-recall-switches",
+     "target": "raw-log-recall",
+     "name": "CONFIGURES",
+     "fact": "RAW_LOG_RECALL_MODE=off|shadow|on 与 RAW_LOG_RECALL_ROLLOUT=0..100 控制 raw-log-recall 的灰度启用，按请求方 session 哈希稳定分桶；截至 P1 完成（尚未提交/推送/部署）全部开关默认关闭。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "skill-routing",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "5e71a476-eaf0-4a56-a36a-996f8bb9ffa6",
-        "canonical_name": "skill-routing",
-        "match_basis": "exact",
-        "created_at": "2026-10-29T20:21:30.161525000+00:00",
-        "group_id": "project:maindev",
-        "summary": "skill-routing 的 skill description 编写必须遵守 skill-description-format-rules 格式约定：不得包含 `<` 或 `>` 字符，不得包含 `: `（冒号+空格），且需控制长度避免过长；该约定源自一次覆盖 274 个 skill description 的格式审计，发现 4 个含尖括号、6 个含 `: `、45 个过长。\nskill-ro"
-       }
-      ]
+      "input_name": "raw-log-recall",
+      "status": "new",
+      "candidates": []
      },
      {
-      "input_name": "unreal-cpp-workflow",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "73afed36-29a7-47b3-bd4c-a3dea47ff2d4",
-        "canonical_name": "unreal-cpp-workflow",
-        "match_basis": "exact",
-        "created_at": "2026-11-02T02:06:58.911992000+00:00",
-        "group_id": "project:maindev",
-        "summary": "2026-11-02 路由审计快照中 unreal-cpp-workflow 误选最多,precision 仅 0.09;助手建议收窄其 description 并走回放门,截至会话结束尚无用户确认或实施证据。\nrouting-audit-followups 包含收窄 unreal-cpp-workflow 的 description 并回放这一待交互处理事项，截至会话结束尚无用户批准或实施确认。"
-       }
-      ]
-     },
-     {
-      "input_name": "engine-engine",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "07cb5201-9fa6-468b-ade4-44de703c2fc2",
-        "canonical_name": "engine-engine",
-        "match_basis": "exact",
-        "created_at": "2026-12-07T05:57:28.351217000+00:00",
-        "group_id": "project:maindev",
-        "summary": "本周 routing 审计报警 skill 中，engine-engine 存在「选太多」问题（6 个报警 skill 之一）。"
-       }
-      ]
-     },
-     {
-      "input_name": "main-source-projectlungfishcommandlets",
-      "status": "suspected",
-      "candidates": [
-       {
-        "uuid": "7ffee4d8-3631-44c0-97a5-2f32097a294a",
-        "canonical_name": "Main/Source/ProjectLungfishCommandlets/",
-        "match_basis": "suspected",
-        "created_at": "2026-08-19T16:16:03.311605000+00:00",
-        "group_id": "project:maindev",
-        "summary": "The directory Main/Source/ProjectLungfishCommandlets/ is referenced in the context of exploring custom WorldPartition builder and Foliage-related commandlet patterns in ProjectLungfish. The search was"
-       }
-      ]
+      "input_name": "raw-log-recall-switches",
+      "status": "new",
+      "candidates": []
      }
     ]
    }
   },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
+  "flags": [],
   "suggestion": {
-   "action": "escalate",
-   "auto": false,
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
    "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
+    "确定性检查全过"
+   ]
   }
  }
 ]

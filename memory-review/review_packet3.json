@@ -1,0 +1,74 @@
+[
+ {
+  "memory_id": "01a25e1d-8f1c-7c0a-a1c2-f57215a2fb82",
+  "session_id": "claude:memory-hub:c7cb83ad-0bf7-4c4d-b315-318f6178d77c",
+  "session_version": null,
+  "scope_type": "project",
+  "group_id": "project:memory-hub",
+  "status": "review",
+  "memory_status": "pending_extraction",
+  "preview_attempts": 0,
+  "updated_at": "2026-12-10T04:03:03.907103Z",
+  "snapshot_token": "rs1:13d8aff65dd8f0b98220c87a9da1a1a7b22a7895a10c34e905e255167571fe99",
+  "review_id": "01a25e1d-c7af-72af-8613-7a19694e8305",
+  "project_id": "memory-hub",
+  "memory_type": "session_summary",
+  "summary": "Please carry out this task from my Orca coordinator by following the brief I pas",
+  "created_at": "2026-12-10T04:02:19.392613Z",
+  "entity_count": 2,
+  "edge_count": 1,
+  "novelty": {
+   "status": "completed",
+   "admission": "novel",
+   "rationale": "新记忆包含历史候选均未覆盖的长期事实：raw-log recall P1 在 raw-log-recall-p1 worktree 完成、schema 39 按步骤分块且入库前脱敏、后台索引不超过约 5% 占空比、未覆盖时 index_complete=false、新增 POST /v1/sessions/evidence/search 与 GET /v1/sessions/{id}/steps 端点、RAW_LOG_RECALL_MODE/ROLLOUT 开关默认关闭、测试 1763 passed。候选2虽同属 memory-hub 会话总结但讨论 human cards/experience_refs，候选7涉及 search-v2 代理，均不覆盖上述事实，无法构成 CONFIRMS/REFINES 等关系。"
+  },
+  "distilled_content": "首个用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_fef7c8302e99 The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。最近用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_fef7c8302e99 The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。会话结果：I've finished P1 of raw-log recall (the R route) in the `raw-log-recall-p1` worktree, and every switch defaults to off. Nothing is committed, pushed or deployed. The full test suite passes: 1763 passed, 4 skipped, up from a baseline of 1742 passed with no earlier failures. **What it does:** - **Raw-log index (schema 39):** each session's latest full log is cut into one chunk per step. Secrets are redacted before anything is stored, and a test checks that five kinds of secret never reach the index. The full files themselves are untouched. - **When the index is built:** a session is queued when it gets a new version and is indexed in the background at no more than about 5% duty cycle. A search that reaches sessions not yet indexed indexes a few on the spot and says so (`index_complete=false`) rather than silently returning partial results. Deleting a session or project deletes its chunks too. - **Two new endpoints:** - `POST /v1/sessions/evidence/search` returns matches with a \"more\" flag, a \"truncated\" flag and the search limits. A query-syntax error comes back with a hint on how to fix it. - `GET /v1/sessions/{id}/steps?around=&window=` reads the redacted steps around a match. - Both use the same access rules as search-v2 and `GET /v1/sessions/{id}`. - **Switches:** `RAW_LOG_RECALL_MODE=off|shadow|on` and `RAW_LOG_RECALL_ROLLOUT=0..100`, bucketed stably on `hash(requester_sessi",
+  "proposed": {
+   "entities": [
+    {
+     "name": "raw-log-recall",
+     "type": "Project",
+     "summary": "会话原始日志召回（R 路由）项目。P1 已在 worktree raw-log-recall-p1 中实现，但截至会话结束未提交、未推送、未部署。核心机制：原始日志索引（schema 39）将每个会话的最新完整日志按步骤切成一块，入库前先做机密信息脱敏（有测试验证五类 secret 不进入索引），原始文件不改动；会话出现新版本时入队，后台以不超过约 5% 占空比建立索引，搜索遇到尚未索引的会话会现场补索引少量并返回 index_complete=false 而非静默返回部分结果；删除会话或项目会级联删除其分块。新增端点 POST /v1/sessions/evidence/search（返回 more 与 truncated 标记及搜索限额，查询语法错误附带修复提示）和 GET /v1/sessions/{id}/steps?around=&window=（读取命中位置附近已脱敏的步骤），两者复用 search-v2 与 GET /v1/sessions/{id} 的访问规则。"
+    },
+    {
+     "name": "raw-log-recall-switches",
+     "type": "Convention",
+     "summary": "raw-log-recall 的灰度开关约定：RAW_LOG_RECALL_MODE=off|shadow|on，RAW_LOG_RECALL_ROLLOUT=0..100，按请求方 session 哈希稳定分桶；P1 完成时所有开关默认关闭（off）。"
+    }
+   ],
+   "edges": [
+    {
+     "source": "raw-log-recall-switches",
+     "target": "raw-log-recall",
+     "name": "CONFIGURES",
+     "fact": "RAW_LOG_RECALL_MODE=off|shadow|on 与 RAW_LOG_RECALL_ROLLOUT=0..100 控制 raw-log-recall 的灰度启用，按请求方 session 哈希稳定分桶；截至 P1 完成（尚未提交/推送/部署）全部开关默认关闭。"
+    }
+   ],
+   "entity_resolution": {
+    "resolution_status": "ok",
+    "results": [
+     {
+      "input_name": "raw-log-recall",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "raw-log-recall-switches",
+      "status": "new",
+      "candidates": []
+     }
+    ]
+   }
+  },
+  "flags": [],
+  "suggestion": {
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
+   "reasons": [
+    "确定性检查全过"
+   ]
+  }
+ }
+]

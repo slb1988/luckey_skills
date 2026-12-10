@@ -90,7 +90,13 @@ yt-dlp --cookies-from-browser chrome -a urls.txt
 
 1. **403 / Bot 检测**：换用 `--cookies-from-browser` 而非 cookies 文件，或更新 yt-dlp：`yt-dlp -U`
 
-2. **视频限制地区**：配合代理使用：`yt-dlp --proxy socks5://127.0.0.1:1080 <URL>`
+2. **n challenge 求解失败 / Only images available**（macOS，2026-12 验证）：YouTube SABR 实验导致只列出 storyboard 图片。修复：
+   - 升级 yt-dlp（pip 安装的用 `pip3 install -U yt-dlp`，`yt-dlp -U` 会拒绝）
+   - 安装 deno：`brew install deno`（node 会报 `addOnDisposeCallback is not a function`，不能替代）
+   - 下载求解器脚本：加 `--remote-components ejs:github`（缓存的 0.8.0 脚本不兼容，需要 0.9.0+）
+   - 若报 `Bottle destination already exists`，`rm -rf /opt/homebrew/Cellar/deno/<version>` 后重装
+
+3. **视频限制地区**：配合代理使用：`yt-dlp --proxy socks5://127.0.0.1:1080 <URL>`
 
 3. **字幕下载**：`--write-subs --sub-langs zh-Hans,en` 同时下载中英文字幕
 

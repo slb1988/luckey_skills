@@ -1,28 +1,40 @@
 {
   "approvals": [
     {
-      "review_id": "01a25236-3e2d-7067-b627-6224d2352be7",
+      "review_id": "01a260a4-4679-798c-a7c1-cb11d1788733",
       "content_mode": "curated",
-      "snapshot_token": "rs1:08462db88b919348512ada86d87e6c2b5fe568474ddb91cd539a48e239bab8ea",
-      "rationale": "auto-review: novelty=evolution（REFINES，新增 D:/SkillCache 团队快照缺失细节）；确定性检查全过；边 fact（日志接口不接受 API token、.env 配 PYAUTO_USER/PYAUTO_PASSWORD 恢复）有正文支撑；实体归属无畸形，非 ai-review 张冠李戴场景。"
-    }
-  ],
-  "rejections": [
-    {
-      "review_id": "01a2523b-5916-7740-a09c-747774ea6ed7",
-      "rationale": "auto-review: novelty=duplicate，经 memory_search(maindev) 只读独立验证属实——图谱已确认同一根因机制（async lowering Stage-2 匹配签名早于统一类型替换、循环依赖放大、冷启动不触发）、同一修复状态（本地复现通过、未提交未跑 PreCheckin），且含更详细的 HotReloadAwaitCycle 三场景与 147 QA 脚本验证记录，本条无增量。"
+      "snapshot_token": "rs1:1808e0e072229c3c703432716984c8b541a86cff8e40a26884cd2ca6f5336a5a",
+      "rationale": "auto-review: 预览准确；边 fact 均有正文支撑（R4 指标/触发器/jieba 影子通道/交接卡约定）；novelty=evolution 增量明确"
     },
     {
-      "review_id": "01a25239-e83f-7121-8c45-cc5bf3fae4a3",
-      "rationale": "auto-review: novelty=duplicate，经 memory_search(matcha) 只读独立验证属实——heredoc 不可用的临时文件/脚本规避、cd 状态跨命令持续需仓库根重跑、worktree 内删除致失效目录须先切回稳定目录三条事实在图谱逐条已有确认记录，无增量。"
+      "review_id": "01a26088-9dc0-72a3-9a00-3848e34433b0",
+      "content_mode": "curated",
+      "snapshot_token": "rs1:8609f79c20bd142791eeca88cc0b9eae7f527106cbbb8272b52584384c25256a",
+      "rationale": "auto-review: 预览准确；R1 实测、Porter −5.1pp、trigram 否决等边 fact 均有正文出处；novelty=evolution"
     },
     {
-      "review_id": "01a25239-0e82-7959-86b5-9ce1d9920826",
-      "rationale": "auto-review: novelty=duplicate，经 memory_search(maindev) 只读独立验证属实——314/317 果树与早期快照重合且 Actor 路径零沿用、bForce 只能解释保留不能解释 8% 减少（假说排除）、锁同 CL 对照候选点点数/坐标/顺序/首点 Seed 的定责方向，图谱均已确认，无增量。"
+      "review_id": "01a26046-3777-7c58-9cff-97a5091286a2",
+      "content_mode": "curated",
+      "snapshot_token": "rs1:bb2e1b87f5e5b45ebc129356be967d1c808279f88f5725e014bed1b34f261a25",
+      "rationale": "auto-review: 预览准确；WCDB/FTS5 分词器注册与二进制证据均在正文；novelty=novel"
     },
     {
-      "review_id": "01a25238-7231-78c7-95b4-c67618af5355",
-      "rationale": "auto-review: novelty=duplicate，经 memory_search(maindev) 只读独立验证属实——rpdt_daily.sh 脚本路径、退出码 0 两类正常跳过不得重发、非 0 按输出与 rpdt-daily-notify.md 定位、修不好会话末尾报告、不得反复重试红线，图谱已有多期确认记录，无增量。"
+      "review_id": "01a25ec3-0924-767f-879d-cc4d376aece8",
+      "content_mode": "curated",
+      "snapshot_token": "rs1:6cb2d8ec368b44acda74f2e4247f24a9122383b407a3542440b4667371f63245",
+      "rationale": "auto-review: 预览准确无 orca 错误归属实体；脱敏规则边有正文支撑；novelty=evolution"
+    },
+    {
+      "review_id": "01a25e1d-c7af-72af-8613-7a19694e8305",
+      "content_mode": "curated",
+      "snapshot_token": "rs1:13d8aff65dd8f0b98220c87a9da1a1a7b22a7895a10c34e905e255167571fe99",
+      "rationale": "auto-review: 预览准确；raw-log recall P1 与开关事实有正文支撑；novelty=novel"
+    },
+    {
+      "review_id": "01a25dc6-c624-7c72-8fb1-e6a98abac6f6",
+      "content_mode": "curated",
+      "snapshot_token": "rs1:86f5750c83df7ee1cc7828562bb17766d42f1366f3aca981d4dec27cfa36c9c7",
+      "rationale": "auto-review: 预览准确；quickjs-wasi 沙箱/bridge 回调等边 fact 有出处；novelty=novel"
     }
   ]
 }

@@ -1,575 +1,193 @@
 [
  {
-  "memory_id": "01a2522e-ad7c-76ea-9bf7-253dbc9485d3",
-  "session_id": "claude:maindev:3fd153e0-4b6f-4f3f-8a9d-936cf8ae7418",
+  "memory_id": "01a260a4-0ba1-737c-ade5-eae4f63d7bce",
+  "session_id": "claude:obsidianvault:a298f884-9f20-4107-bb08-ae72e6854c7b",
   "session_version": null,
   "scope_type": "project",
-  "group_id": "project:maindev",
+  "group_id": "project:obsidianvault",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:40:14.604454Z",
-  "snapshot_token": "rs1:f38243df4620f1a51254a3530f33716615a5140e634798ca93fd4b052aa9be85",
-  "review_id": "01a2523b-5916-7740-a09c-747774ea6ed7",
-  "project_id": "maindev",
-  "memory_type": "dream_lesson",
-  "summary": "UE-AS 热更新编译失败：分轮编译中 await 签名绑定早于类型替换（修复 CL 158030）",
-  "created_at": "2026-12-07T20:39:10.847565Z",
-  "entity_count": 3,
-  "edge_count": 2,
-  "novelty": {
-   "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆包含的长期事实有三项：①根因机制（分轮编译中 async lowering 在 Stage-2 匹配 await 签名、早于统一类型替换，触发条件与冷启动不触发）——rank1 已完整记录同一机制、触发条件、循环依赖诱因与冷启动说明；②修复状态（已本地复现并修复，CL 158030 pending、未提交、未跑 PreCheckin）——rank2 已记录同一 CL 号的复现、修复与未提交状态，且更详细；③19:02 崩溃未复现、此修复不算解决崩溃——rank2 原文已有相同结论。每项事实均被 CONFIRMS 关系覆盖，无新增条件、边界、原因或决策。"
-  },
-  "distilled_content": "根因（已本地复现并修复，CL 158030 pending、未提交、未跑 PreCheckin）：热更新分多轮编译，第一轮只编改动文件，依赖模块下一轮补编，所有轮结束后才统一替换旧类型为新类型；普通调用 Stage-3 才匹配签名不受影响，但 async lowering（BindAwait → CompileExpression）在每轮 Stage-2 就匹配 await 调用签名，此时未重编模块仍是旧类型。触发条件：重编模块 M 里有 await S::F(T,C)，F 定义在本轮未重编的模块 S，且参数类型是 M 声明的类；共享基础文件反向引用各测试派生类形成循环依赖会放大。报错 No matching signatures，期望与实际是同名类的新旧两版本。冷启动只编一轮不触发。注意：19:02 那次崩溃未复现，此修复不能算解决崩溃。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "hot-reload-multi-round-compile",
-     "type": "Concept",
-     "summary": "热更新分多轮编译机制:第一轮只编改动文件,依赖模块下一轮补编,所有轮结束后才统一替换旧类型为新类型。普通调用 Stage-3 才匹配签名,不受此机制影响。"
-    },
-    {
-     "name": "async-lowering-stage2-signature-mismatch",
-     "type": "Concept",
-     "summary": "async lowering (BindAwait → CompileExpression) 在每轮 Stage-2 就匹配 await 调用签名,此时未重编模块仍是旧类型,导致 No matching signatures 报错(期望与实际是同名类的新旧两版本)。触发条件:重编模块 M 里有 await S::F(T,C),F 定义在本轮未重编的模块 S,且参数类型是 M 声明的类;共享基础文件反向引用各测试派生类形成循环依赖会放大。冷启动只编一轮不触发。"
-    },
-    {
-     "name": "await-signature-stage2-fix",
-     "type": "Concept",
-     "summary": "针对 async lowering Stage-2 签名匹配问题的修复,已本地复现并修复,但截至会话结束仍 pending、未提交、未跑 PreCheckin。19:02 那次崩溃未复现,此修复不能算解决崩溃。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "async-lowering-stage2-signature-mismatch",
-     "target": "hot-reload-multi-round-compile",
-     "name": "CAUSED_BY",
-     "fact": "async lowering Stage-2 签名匹配问题的根因是热更新分多轮编译机制:async lowering 在每轮 Stage-2 就匹配签名,而未重编模块仍是旧类型,导致同名类的新旧两版本不匹配。"
-    },
-    {
-     "source": "await-signature-stage2-fix",
-     "target": "async-lowering-stage2-signature-mismatch",
-     "name": "PLANS_TO_IMPLEMENT",
-     "fact": "await 签名 Stage-2 匹配问题的修复已本地复现并修复,但截至会话结束仍 pending、未提交、未跑 PreCheckin,尚无提交确认;19:02 那次崩溃未复现,此修复不能算解决崩溃。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "hot-reload-multi-round-compile",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "async-lowering-stage2-signature-mismatch",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "await-signature-stage2-fix",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a2522d-e1e4-70dd-bb76-b4517d371476",
-  "session_id": "claude:matcha:7a610b1e-9de9-4f60-b85b-5f6c65f94de9",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:matcha",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:37:55.523426Z",
-  "snapshot_token": "rs1:8a75afd21ffc3537e8d1be06e882ad2431e371e7344a2a510fbbdf7162403764",
-  "review_id": "01a25239-e83f-7121-8c45-cc5bf3fae4a3",
-  "project_id": "matcha",
-  "memory_type": "dream_lesson",
-  "summary": "本机 shell 工具行为约束：heredoc 不可用、cd 跨命令保持且勿在待删目录内操作",
-  "created_at": "2026-12-07T20:37:36.422972Z",
-  "entity_count": 4,
-  "edge_count": 3,
-  "novelty": {
-   "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆的两组长期事实（①heredoc 传多行内容失败及临时文件规避+检查污染；②cd 状态跨命令持续与 worktree 内删除导致失效目录）分别与 rank5、rank1 的原文逐条一致，包括'追加测试代码和编辑脚本各失败一次''检查目标文件未被部分污染''在仓库根重跑''切回稳定目录再完成清理'等细节，未增加新条件、边界、原因或纠正。rank6 的 heredoc 子结论也一致。全部事实已被 CONFIRMS 完整覆盖。"
-  },
-  "distilled_content": "本机 shell 工具三条已验证的坑：①不支持 heredoc 传多行内容（追加测试代码和编辑脚本各失败一次），可靠做法是先把内容写入临时文件，再用文件重定向或脚本文件方式执行，并先检查目标文件未被部分污染；②cd 状态在调用之间持续，前一次 cd 残留会影响后续命令，必要时在仓库根重跑；③当 shell 位于某 worktree 内时删除该 worktree，目录虽被删但 shell 处于已失效目录，后续命令失败，需先切回稳定目录再完成清理。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "local-shell",
-     "type": "Tool",
-     "summary": "本机 shell 工具，用于执行命令、编辑文件与清理 worktree。已验证三条使用坑：不支持 heredoc 传多行内容；cd 状态在调用之间持续；在 worktree 内删除该 worktree 会使 shell 滞留失效目录。"
-    },
-    {
-     "name": "shell-heredoc-workaround",
-     "type": "Convention",
-     "summary": "本机 shell 工具不支持 heredoc 传多行内容（追加测试代码和编辑脚本各失败一次）。可靠做法是先把内容写入临时文件，再用文件重定向或脚本文件方式执行，并先检查目标文件未被部分污染。"
-    },
-    {
-     "name": "shell-cd-state-persistence",
-     "type": "Convention",
-     "summary": "本机 shell 工具的 cd 状态在调用之间持续，前一次 cd 残留会影响后续命令；必要时在仓库根重跑以避免残留路径干扰。"
-    },
-    {
-     "name": "worktree-deletion-invalidates-cwd",
-     "type": "Convention",
-     "summary": "当 shell 当前目录位于某 worktree 内时删除该 worktree，目录虽被删但 shell 处于已失效目录，后续命令会失败；需先切回稳定目录再完成清理。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "shell-heredoc-workaround",
-     "target": "local-shell",
-     "name": "APPLIES_TO",
-     "fact": "本机 shell 工具不支持 heredoc 传多行内容（追加测试代码和编辑脚本各失败一次），可靠做法是先把内容写入临时文件，再用文件重定向或脚本文件方式执行，并先检查目标文件未被部分污染。"
-    },
-    {
-     "source": "shell-cd-state-persistence",
-     "target": "local-shell",
-     "name": "APPLIES_TO",
-     "fact": "本机 shell 工具的 cd 状态在调用之间持续，前一次 cd 残留会影响后续命令，必要时应在仓库根重跑。"
-    },
-    {
-     "source": "worktree-deletion-invalidates-cwd",
-     "target": "local-shell",
-     "name": "APPLIES_TO",
-     "fact": "当 shell 位于某 worktree 内时删除该 worktree，目录虽被删除但 shell 处于已失效目录导致后续命令失败，需先切回稳定目录再完成清理。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "local-shell",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "shell-heredoc-workaround",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "shell-cd-state-persistence",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "worktree-deletion-invalidates-cwd",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a2522d-e1b4-79c4-b9fe-fab7f2ee94cf",
-  "session_id": "pi:maindev:01a1f47c-06ea-71bc-8296-f85cd96ac3d2",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:maindev",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:37:23.795618Z",
-  "snapshot_token": "rs1:f3772da1bfc8faa4d481e3c1be203a98d68747158198f39123c5e5a56f4d1aff",
-  "review_id": "01a25239-0e82-7959-86b5-9ce1d9920826",
-  "project_id": "maindev",
-  "memory_type": "dream_lesson",
-  "summary": "PCG 构建 Actor 减少定责：差异不来自 bForce 或命名，大幅变化发生在 CI 50551",
-  "created_at": "2026-12-07T20:36:40.682964Z",
-  "entity_count": 4,
-  "edge_count": 3,
-  "novelty": {
-   "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆的每个长期事实均已被候选覆盖：bForce 只能解释 50659 保留、解释不了 50551 少 8%（rank 2 原文已给出相同结论）；314/317 果树变换重合且 Actor 路径零沿用、差异不来自命名及定责方法（rank 1 已覆盖）；#94/#95/#96 快照基线与大幅减少发生在 50551（rank 4 已覆盖，含 16 类全减 2,246 且确为重新选点）。无新增条件、边界、原因或纠正。"
-  },
-  "distilled_content": "排查 Forest1 普通 Actor 减少问题时，先排除两个假说：①Editor 脚本路径是显式 Cleanup 后非强制生成，Builder 路径是 bForce 强制再生成并允许 CRC 复用——bForce 只能解释 50659 保留大部分 Actor，解释不了 50551 少 8%；②逐位置对照显示 #95 的 317 棵果树中 314 棵与更早快照 #93 变换完全重合且 Actor 路径零沿用，说明 Builder 重建 Actor 也能回到原位，差异不来自命名。快照基线：#94=CL 151296（27,846 普通 Actor），#95=CI 50551 产物 CL 151376（25,600，16 类全减 2,246 个且确为重新选点），#96=CI 50659 产物 CL 151465 基本复现 #95。大幅减少发生在 50551 而非 50659。定责方向：锁同一 CL、同一生成前状态，对照候选点的点数、坐标集合、顺序和首点 Seed，定位第一次分歧节点。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "forest1-ordinary-actor-reduction",
-     "type": "Concept",
-     "summary": "Forest1 普通 Actor 减少问题的排查主题：已排除生成路径强制性与命名/路径沿用两类假说，下一步按候选点分歧定位首次差异。"
-    },
-    {
-     "name": "builder-force-regeneration-crc-reuse",
-     "type": "Concept",
-     "summary": "Builder 路径使用 bForce 强制再生成并允许 CRC 复用的机制假说；排查认为其只能解释大部分 Actor 保留，不能解释普通 Actor 明显减少。"
-    },
-    {
-     "name": "actor-naming-reuse-exclusion",
-     "type": "Concept",
-     "summary": "命名/路径沿用假说被排除：Builder 重建 Actor 也能回到原位，逐位置对照显示与更早快照变换高度重合且 Actor 路径零沿用，差异不来自命名。"
-    },
-    {
-     "name": "candidate-point-divergence-triage",
-     "type": "Concept",
-     "summary": "既定定责方向：锁定同一变更列表版本与同一生成前状态，对照候选点的点数、坐标集合、顺序和首点 Seed，定位第一次分歧节点。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "forest1-ordinary-actor-reduction",
-     "target": "builder-force-regeneration-crc-reuse",
-     "name": "RULES_OUT",
-     "fact": "在 Forest1 普通 Actor 减少排查中，Builder 路径 bForce 强制再生成并允许 CRC 复用的假说被排除：它只能解释保留大部分 Actor，解释不了后续产物中普通 Actor 明显减少。"
-    },
-    {
-     "source": "forest1-ordinary-actor-reduction",
-     "target": "actor-naming-reuse-exclusion",
-     "name": "RULES_OUT",
-     "fact": "在 Forest1 普通 Actor 减少排查中，命名或 Actor 路径沿用导致减少的假说被排除：逐位置对照显示 Builder 重建 Actor 也能回到原位，差异不来自命名。"
-    },
-    {
-     "source": "forest1-ordinary-actor-reduction",
-     "target": "candidate-point-divergence-triage",
-     "name": "PLANS_TO_USE",
-     "fact": "Forest1 普通 Actor 减少排查的既定下一步是锁定同一变更列表版本与同一生成前状态，对照候选点的点数、坐标集合、顺序和首点 Seed 来定位第一次分歧节点；截至会话结束为定责方向，尚无实施确认。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "forest1-ordinary-actor-reduction",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "builder-force-regeneration-crc-reuse",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "actor-naming-reuse-exclusion",
-      "status": "new",
-      "candidates": []
-     },
-     {
-      "input_name": "candidate-point-divergence-triage",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a2522d-848f-769e-9800-904092b905a1",
-  "session_id": "pi:maindev:01a206fe-617c-714f-83f4-c851e50e5ef3",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:maindev",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:36:25.189146Z",
-  "snapshot_token": "rs1:49c773089d186e51c486d519b6eb2b8cc80340ec2ebd9e8a097c50a4c4d382ec",
-  "review_id": "01a25238-7231-78c7-95b4-c67618af5355",
-  "project_id": "maindev",
-  "memory_type": "dream_experience",
-  "summary": "导表每日巡检 rpdt_daily.sh 执行与退出码语义",
-  "created_at": "2026-12-07T20:36:00.661640Z",
-  "entity_count": 2,
-  "edge_count": 1,
-  "novelty": {
-   "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆的全部长期事实（运行命令、退出码 0 的两类正常跳过与不得重发、非 0 时按输出和参考文档定位、修不好在会话末尾报告、禁止反复重试）已被候选3完整覆盖，且候选3还额外记录了按 build+当天去重的验证结论，新记忆未带来任何新条件、边界或纠正。"
-  },
-  "distilled_content": "导表每日巡检通过运行 bash .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh 完成。退出码 0 即视为完成：最新构建非失败、或该 build 当天已通知过，都属正常跳过，不得重发通知。退出码非 0 时按脚本输出并参考 .team/sunlaibing/skills/excel-export/references/rpdt-daily-notify.md 定位原因；修不好就在会话末尾报告失败原因，运维红线：不要反复重试发送通知。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "rpdt-daily",
-     "type": "Tool",
-     "summary": "导表每日巡检脚本，位于 .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh，通过退出码判定巡检结果；失败时配合同目录 references/rpdt-daily-notify.md 定位原因。"
-    },
-    {
-     "name": "rpdt-daily-notify-rule",
-     "type": "Convention",
-     "summary": "导表每日巡检的退出码与通知约定：退出码 0 视为完成（最新构建非失败、或该 build 当天已通知过均属正常跳过，不得重发通知）；退出码非 0 按脚本输出并参考 references/rpdt-daily-notify.md 定位，修不好在会话末尾报告失败；运维红线为不得反复重试发送通知。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "rpdt-daily-notify-rule",
-     "target": "rpdt-daily",
-     "name": "APPLIES_TO",
-     "fact": "导表每日巡检约定：运行 .team/sunlaibing/skills/excel-export/scripts/rpdt_daily.sh，退出码 0 即完成（最新构建非失败或当天已通知过属正常跳过、不得重发），非 0 时按脚本输出并参考 references/rpdt-daily-notify.md 定位，修不好在会话末尾报告失败，且不得反复重试发送通知。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "rpdt-daily",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "950847a5-4dac-4bcc-a09f-8d633e699a65",
-        "canonical_name": "rpdt-daily",
-        "match_basis": "exact",
-        "created_at": "2026-10-22T06:16:01.115032000+00:00",
-        "group_id": "project:maindev",
-        "summary": "rpdt-daily 通过 scripts/rpdt_daily.sh 每日巡检 PL_RunProcessorsOnDT 最新构建：构建失败时归因错误、按负责人派单并发飞书群通知；最新构建非失败或该 build 当天已通知过时正常跳过（退出码 0，状态文件记录已通知 build id，不重复发送）。\nrpdt-daily 每日巡检导表校验构建流水线 PL_RunProcessorsOnDT 的最"
-       }
-      ]
-     },
-     {
-      "input_name": "rpdt-daily-notify-rule",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a2522d-4923-7a92-a821-fdc15f2ba31f",
-  "session_id": "claude:minimind:eeb065f3-fb65-4c3b-b736-ecf85a49e96a",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:minimind",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:35:30.643949Z",
-  "snapshot_token": "rs1:e89847061bbcacefe98c0e3a9bceb23bfa093bc47c509b00325e333c8472477c",
-  "review_id": "01a25237-8b62-797a-a414-d2063344ac72",
-  "project_id": "minimind",
-  "memory_type": "dream_experience",
-  "summary": "MiniMind 开发环境：RTX 5070（12GB）算力够用，显存是瓶颈",
-  "created_at": "2026-12-07T20:35:01.510714Z",
-  "entity_count": 3,
-  "edge_count": 3,
-  "novelty": {
-   "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆的每个有长期价值的事实——34.9 TFLOPS 约为 62 TFLOPS 峰值的 56% 属正常、5070 与 3090 同档可直接参考 README 耗时、预训练 2.5~3 小时/SFT 3.5 小时每轮、12GB 显存是扩展上限需降 batch 或梯度累积、MFU 仅 20%~40%、训练占用显卡时基准测试会偏低至约 29 TFLOPS 需空闲复测——均已在候选 rank 1 的会话结果中原样陈述，无任何新增条件、边界、原因或纠正；rank 10 与 rank 4 也分别重复了其中训练耗时与 TFLOPS 部分。"
-  },
-  "distilled_content": "用户的 MiniMind 训练环境为 Windows + RTX 5070（12GB 显存），PyTorch 正确识别。bf16 矩阵乘法实测 34.9 TFLOPS，约为理论峰值（~62 TFLOPS，FP32 累加下半速口径）的 56%，属正常水平；5070 与 3090 同一档，MiniMind README 的 3090 训练耗时可直接参考。实测：预训练 1 epoch 约 2.5～3 小时，SFT 约 3.5 小时/epoch。12GB 显存是扩展上限：加大层数/维度（L5 实验）或增大 batch 时先耗尽显存，需降 batch_size 或用梯度累积。小模型训练 MFU 一般仅 20%～40%，提升算力对提速帮助有限。另注意：训练进程在跑时（GPU 利用率 99%、显存占用 10.7GB）做基准测试会互相抢卡导致结果偏低（复测只得 ~29 TFLOPS），需等显卡空闲再测。",
-  "proposed": {
-   "entities": [
-    {
-     "name": "minimind",
-     "type": "Project",
-     "summary": "MiniMind 小模型训练项目，训练环境为 Windows + RTX 5070（12GB 显存），PyTorch 正确识别显卡。实测预训练 1 epoch 约 2.5～3 小时，SFT 约 3.5 小时/epoch。小模型训练 MFU 一般仅 20%～40%，提升算力对提速帮助有限。",
-     "suggested_canonical": "MiniMind"
-    },
-    {
-     "name": "rtx-5070",
-     "type": "Tool",
-     "summary": "RTX 5070 GPU（12GB 显存）。bf16 矩阵乘法实测 34.9 TFLOPS，约为理论峰值（~62 TFLOPS，FP32 累加下半速口径）的 56%，属正常水平；与 3090 同一档，MiniMind README 的 3090 训练耗时可直接参考。",
-     "suggested_canonical": "RTX 5070"
-    },
-    {
-     "name": "gpu-benchmark-on-idle-gpu",
-     "type": "Convention",
-     "summary": "GPU 基准测试必须等显卡空闲后进行：训练进程运行中（GPU 利用率 99%、显存占用 10.7GB）做基准会互相抢卡导致结果偏低（RTX 5070 复测仅 ~29 TFLOPS，空闲时为 34.9 TFLOPS）。"
-    }
-   ],
-   "edges": [
-    {
-     "source": "minimind",
-     "target": "rtx-5070",
-     "name": "USES",
-     "fact": "MiniMind 训练环境使用 Windows + RTX 5070（12GB 显存），PyTorch 正确识别该卡；5070 与 3090 算力同档，README 中 3090 的训练耗时可直接参考。"
-    },
-    {
-     "source": "rtx-5070",
-     "target": "minimind",
-     "name": "CONFIGURES",
-     "fact": "12GB 显存是 MiniMind 训练的扩展上限：加大层数/维度（L5 实验）或增大 batch 时会先耗尽显存，需降低 batch_size 或使用梯度累积。"
-    },
-    {
-     "source": "gpu-benchmark-on-idle-gpu",
-     "target": "rtx-5070",
-     "name": "APPLIES_TO",
-     "fact": "对 RTX 5070 做基准测试需等显卡空闲：训练进程运行时（GPU 利用率 99%、显存占用 10.7GB）复测 bf16 仅得 ~29 TFLOPS，低于空闲实测的 34.9 TFLOPS。"
-    }
-   ],
-   "entity_resolution": {
-    "resolution_status": "ok",
-    "results": [
-     {
-      "input_name": "minimind",
-      "status": "casefold",
-      "candidates": [
-       {
-        "uuid": "954cdcb6-8e7a-4025-8c92-121694f59de3",
-        "canonical_name": "MiniMind",
-        "match_basis": "casefold",
-        "created_at": "2026-11-22T12:49:27.203437000+00:00",
-        "group_id": "project:minimind",
-        "summary": "MiniMind 是小参数 LLM 训练学习项目（约 6400 万参数，仓库根含 trainer/、learn/、scripts/、model/），覆盖分词→预训练→SFT→LoRA→DPO/RL 全流程。用户已完成预训练（trainer/train_pretrain.py，2.5～3 小时/epoch）、全量 SFT（trainer/train_full_sft.py，接续预训练权重，初始 lo"
-       }
-      ]
-     },
-     {
-      "input_name": "rtx-5070",
-      "status": "suspected",
-      "candidates": [
-       {
-        "uuid": "182b5663-339a-4573-9225-b1da5ed5fa02",
-        "canonical_name": "RTX 5070",
-        "match_basis": "suspected",
-        "created_at": "2026-11-22T12:49:27.203636000+00:00",
-        "group_id": "project:minimind",
-        "summary": "据称在 RTX 5070 上跑一轮 MiniMind 预训练约 1～2 小时；会话中还提到用户的 GPU 为 RTX 5070（助手转述，未在本次正文中由用户直接确认）。\n入门路线第 0 关为装 PyTorch 验证 GPU（会话结束时 PyTorch 仍在后台下载，GPU 验证未完成）；用户已购买《动手学深度学习》PyTorch 版纸质书。\nminimind-learning 项目的既定下一步（"
-       }
-      ]
-     },
-     {
-      "input_name": "gpu-benchmark-on-idle-gpu",
-      "status": "new",
-      "candidates": []
-     }
-    ]
-   }
-  },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
-  "suggestion": {
-   "action": "escalate",
-   "auto": false,
-   "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   ],
-   "removals": []
-  }
- },
- {
-  "memory_id": "01a2522c-e6e6-7b8e-83d1-c2b6d096de16",
-  "session_id": "claude:maindev:c8254ac6-57b4-417e-ae0a-f35792690e14",
-  "session_version": null,
-  "scope_type": "project",
-  "group_id": "project:maindev",
-  "status": "review",
-  "memory_status": "pending_extraction",
-  "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:34:05.611676Z",
-  "snapshot_token": "rs1:08462db88b919348512ada86d87e6c2b5fe568474ddb91cd539a48e239bab8ea",
-  "review_id": "01a25236-3e2d-7067-b627-6224d2352be7",
-  "project_id": "maindev",
-  "memory_type": "dream_experience",
-  "summary": "团队 skill 选取日志服务端不可用：日志接口不接受 API token，需在 .env 配 PYAUTO_USER/PYAUTO_PASSWORD",
-  "created_at": "2026-12-07T20:33:36.277657Z",
-  "entity_count": 2,
-  "edge_count": 1,
+  "updated_at": "2026-12-10T15:49:44.418209Z",
+  "snapshot_token": "rs1:1808e0e072229c3c703432716984c8b541a86cff8e40a26884cd2ca6f5336a5a",
+  "review_id": "01a260a4-4679-798c-a7c1-cb11d1788733",
+  "project_id": "obsidianvault",
+  "memory_type": "session_summary",
+  "summary": "Base directory for this skill: /Users/sun/Documents/ObsidianVault/.claude/skills",
+  "created_at": "2026-12-10T15:48:28.385323Z",
+  "entity_count": 9,
+  "edge_count": 7,
   "novelty": {
    "status": "completed",
    "admission": "evolution",
-   "rationale": "核心事实（日志接口不接受 API token、需 .env 配 PYAUTO_USER/PYAUTO_PASSWORD 或服务端放开）已被多个历史候选覆盖，但新记忆补充了 D:/SkillCache/skills-select.jsonl 团队快照缺失这一旧记忆未明确记录的细节，构成 REFINES 而非完全重复。"
+   "rationale": "R4 指标、Porter/拆驼峰有害等结论被历史候选覆盖（CONFIRMS），但与 rank 9 的「R4 已否决」存在冲突（CONTRADICTS），且新记忆新增了历史未覆盖的事实：交接卡 docs/handoffs/2026-12-10-fts-unigram-tokenizer-eval.md、给 Fable 的 prompt、系统地图 docs/maps/lexical-fts-indexes.md、评估脚本迁入 tests/eval/fts_tokenizer/ 等落盘位置及 5 件待拍板事项，属于确认之外的新增长期事实。"
   },
-  "distilled_content": "routing 审计拉取团队服务端日志失败：日志接口不接受 API token 认证。恢复办法：在本机 .env 中配置 PYAUTO_USER / PYAUTO_PASSWORD，或让服务端放开 API token 访问。在恢复前，审计只能用本机数据（D:/SkillCache/skills-select.jsonl 团队快照缺失），结论覆盖面受限。",
+  "distilled_content": "首个用户目标：Base directory for this skill: /Users/sun/Documents/ObsidianVault/.claude/skills/memory-hub # Memory Hub（Agent 中心记忆网关） Memory Hub 是 Agent 访问中心记忆服务的唯一入口。它通过 HTTP 对接部署在 `10.77.77.6` 的 Graphiti（Graphiti 用 Neo4j 持久化），自身只维护控制面元数据（SQLite）和 session 文件存储（本地文件系统），**不直接读写 Neo4j**。 ```text User ── Agent ── MCP / HTTP ──> Memory Hub ── HTTP ──> Graphiti ──> Neo4j │ ├── SQLite metadata（files/sessions/versions/memories/outbox） └── 本地 session 文件存储（不可变、按 SHA-256 去重） ``` 核心边界（务必记住）： - 完整 session JSON 只能通过独立文件上传通道保存；普通 memory 请求和 Graphiti episode 中**不得内嵌**大块 session/content。 - 每条记忆必须绑定唯一 `session_id` 和一个确定的 `session_version`；同一 session 多次更新逻辑覆盖 `latest`、物理保留全部不可变版本。 - Memory 写入先落 SQLite outbox（可靠），再异步投递 Graph。最近用户目标：# 吸收内化 这块东西主要是 AI 做的，结果是对的，但我没有亲手写一遍，所以看不懂。我要长期负责它，出了问题得我来查。我还想从这次的解决过程里学到解决问题的思路，下次遇到同类任务能用上。 分两个阶段，顺序不能反： 1. **你先讲。** 我没参与实现过程，一上来就问我“你以为它怎么工作”，我答不上来。先把事情交代清楚：做了什么、怎么解决的、替我做了哪些决定、系统现在怎么工作。 2. **我再说。** 只听讲解我会以为自己懂了。讲完换我复述，你只指差距，然后考我。 我是有经验的工程师，不需要解释基础概念。用平实的话，引用代码时带 `文件:行号`。 **详细优先。** 我的理解比篇幅重要。讲解、交接卡、地图和差距清单都要尽可能详细，把必要的上下文写全：背景、当时看到的现象、判断依据、证据原文、命令和输出。要做到我隔几个月只看文件也能看懂、能照着复现。宁可多写，不要为了简短省略步骤、证据或中间过程；需要精简的只有我自己复述的那一步。 ## 本次输入 总结上述的探索和结论，整理出文档和prompt，我要让Fable来帮我做进一步迭代优化 （上面没有内容时，使用当前对话中已经提到的系统或代码。） | 模式 | 做到哪一步 | 用在什么时候 | |---|---|---| | `card` | 第二步（交接卡已落盘） | 关会话前收尾 | | `quick` | 第三步（地图已落盘） | 想看懂系统，不想被考 | | 不带参数 | 全部七步（第一到三步连续做完，地图落盘后才第一次停下） | 这块东西我要长期负责 | `card`、`quick` 之外的文字是要吸收的范围。范围和交接卡的名。会话结果：文档、地图和给 Fable 的 prompt 都写好了，都放在 memory-hub 仓库里，没有提交 git。下面按 absorb 的前三步讲一遍，细节和证据原文都在文件里。 ## 文件 | 文件 | 内容 | |---|---| | `docs/handoffs/2026-12-10-fts-unigram-tokenizer-eval.md` | 交接卡（任务名 `fts-unigram-tokenizer-eval`）：需求原话、结论、待拍板、替你做的决定、未验证假设、逐步复现（含 3 次报错原文） | | `docs/handoffs/2026-12-10-fts-unigram-tokenizer-fable-prompt.md` | **给 Fable 的 prompt**：在 memory-hub 仓库打开会话，把其中「Prompt」一节整段发给它 | | `docs/maps/lexical-fts-indexes.md` | 3 套 FTS 的系统地图，含 5 张 mermaid 图（都已实际渲染通过） | | `tests/eval/fts_tokenizer/`（8 个脚本 + README） | 评估脚本，从 /tmp 挪进来，方便 Fable 复现 | | `data/retrieval-eval/fts-tokenizer-20261210/` | 评估产物（gitignored） | | `docs/handoffs/README.md`、`docs/maps/README.md` | 各加了一行索引 | 交接卡和地图放在 memory-hub 仓库，没放 ObsidianVault：这次的事实属于 memory-hub，而且该仓库规定交接卡放 `docs/handoffs/`。 ## 第一步：交接卡摘要 **做了什么**：只做了离线评估，生产代码和线上服务都没动。你原本要的「改造成微信方式 + 拆独立 SQLite」还没开始实施。先是按 verify-first 停下来等确认，之后你说「不是绝对必须要改的」「先继续讨论」。 **三条结论** 1. **微信的分词规则不能原样搬过来。** 微信搜的是短关键词，memory-hub 的查询是长篇 prompt，各个词按 OR 拼接。2 字母英文词、Porter 词干化、拆驼峰、按 df 过滤英文高频词，这几条在这里都有害。 2. **单字/整词索引丢掉的是英文子串匹配**（`cook`→`uncooked`）。R4 用同一张表里的一列英文 trigram 补回来，是唯一过门槛的方案：召回 −0.46pp，索引 21.6 MB（现状 80 MB），p95 约 60 ms（现状 179 ms）。 3. **拆成独立库，难点在同步方式。** 现在 `memories_fts` 由触发器在同一个事务里同步维护（`database.py:2006-2025`）。拆出去以后，触发器不能写别的库，只能改成「入队 + 后台消费」，搜索就会有滞后。jieba 影子通道已经是这个模型，但它在开关关闭时队列也只增不减（线上积压 11791 条）。 **需要你拍板的事**（共 5 件）： 1. 方案：R4，还是 R1 并放宽门槛，还是先让 Fable 继续优化排序。我推荐先让 Fable 优化，",
   "proposed": {
    "entities": [
     {
-     "name": "routing-audit",
-     "type": "Tool",
-     "summary": "routing 审计流程，需拉取团队服务端日志形成完整结论。当前服务端日志接口不接受 API token 认证导致拉取失败；恢复方式为在本机 .env 配置 PYAUTO_USER/PYAUTO_PASSWORD，或由服务端放开 API token 访问。在认证恢复前，审计只能使用本机 skills-select 快照数据（团队快照缺失），结论覆盖面受限。"
+     "name": "memory-hub",
+     "type": "Project",
+     "summary": "Agent 访问中心记忆服务的唯一入口：通过 HTTP 对接部署在 10.77.77.6 的 Graphiti（Graphiti 用 Neo4j 持久化），自身只维护控制面元数据（SQLite，含 files/sessions/versions/memories/outbox 表）和本地 session 文件存储（不可变、按 SHA-256 去重），不直接读写 Neo4j。核心边界：完整 session JSON 只能走独立文件上传通道，不得内嵌在 memory 请求或 Graphiti episode 中；每条记忆绑定唯一 session_id 和确定的 session_version，同一 session 多次更新逻辑覆盖 latest、物理保留全部不可变版本；memory 写入先落 SQLite outbox 再异步投递 Graph。"
     },
     {
-     "name": "pyauto-credentials",
+     "name": "fts-unigram-tokenizer-eval",
+     "type": "Concept",
+     "summary": "memory-hub 词法搜索 FTS 分词器离线评估任务：只做了离线评估，生产代码和线上服务均未改动，「改造成微信分词方式 + 拆独立 SQLite」尚未实施。三条稳定结论：(1) 微信分词规则不能原样搬运——微信搜短关键词，memory-hub 查询是长 prompt 按 OR 拼接，2 字母英文词、Porter 词干化、拆驼峰、按 df 过滤英文高频词在此均有害；(2) 单字/整词索引丢失英文子串匹配（cook→uncooked），R4 用同表英文 trigram 列补回；(3) 拆独立库的难点在同步方式。产出物（未提交 git）：交接卡 docs/handoffs/2026-12-10-fts-unigram-tokenizer-eval.md、给 Fable 的 prompt docs/handoffs/2026-12-10-fts-unigram-tokenizer-fable-prompt.md、系统地图 docs/maps/lexical-fts-indexes.md（5 张 mermaid 图已渲染通过）、评估脚本 tests/eval/fts_tokenizer/（8 个脚本 + README）、产物 data/retrieval-eval/fts-tokenizer-20261210/（gitignored）。仍有 5 件事待用户拍板（含方案选择：R4、R1 放宽门槛、或先让 Fable 优化排序）。"
+    },
+    {
+     "name": "fts-trigram-r4-scheme",
+     "type": "Concept",
+     "summary": "助手建议的 FTS 候选方案 R4：在同一张 FTS 表中加一列英文 trigram，补回英文子串匹配，是评估中唯一过门槛的方案——召回 −0.46pp，索引 21.6 MB（现状 80 MB），p95 约 60 ms（现状 179 ms）。截至会话结束仅为助手推荐，用户尚未在 R4 / R1 放宽门槛 / 先让 Fable 优化排序之间拍板。"
+    },
+    {
+     "name": "memories-fts-trigger-sync",
+     "type": "Concept",
+     "summary": "memory-hub 的 memories_fts 表现由触发器在同一个事务里同步维护（database.py:2006-2025）。若拆成独立 SQLite 库，触发器不能跨库写，只能改为「入队 + 后台消费」模型，搜索会有滞后。"
+    },
+    {
+     "name": "jieba-shadow-channel",
+     "type": "Concept",
+     "summary": "memory-hub 的 jieba 影子通道已采用「入队 + 后台消费」同步模型，可作为拆库后同步方式的参照；其已知缺陷是开关关闭时队列只增不减，存在线上积压。"
+    },
+    {
+     "name": "memory-hub-handoff-docs",
      "type": "Convention",
-     "summary": "访问团队服务端日志的凭证配置约定：在本机 .env 中配置 PYAUTO_USER 与 PYAUTO_PASSWORD 两个键（仅存键名、不含值），用于替代不被日志接口接受的 API token 认证；另一备选是由服务端放开 API token 访问。"
+     "summary": "memory-hub 仓库规定交接卡放 docs/handoffs/、系统地图放 docs/maps/，各自 README 维护索引行；本次 FTS 评估的文档放在该仓库而非 ObsidianVault，因为事实属于 memory-hub。"
+    },
+    {
+     "name": "Fable",
+     "type": "Tool",
+     "summary": "用户计划用来对 memory-hub FTS 方案做进一步迭代优化的 Agent；已在 docs/handoffs/2026-12-10-fts-unigram-tokenizer-fable-prompt.md 备好 prompt（在 memory-hub 仓库打开会话后整段发送），截至会话结束尚未实际运行。",
+     "suggested_canonical": "fable"
+    },
+    {
+     "name": "user",
+     "type": "Person",
+     "summary": "有经验的工程师，将长期负责 memory-hub 的这块 FTS 相关工作，出了问题需要自己排查；希望从解决过程中学到可复用的问题解决思路。不需要基础概念解释。"
+    },
+    {
+     "name": "absorb-handoff-workflow",
+     "type": "Convention",
+     "summary": "用户明确要求的吸收内化工作流，分两阶段且顺序不能反：(1) 助手先讲——交代做了什么、怎么解决的、替用户做了哪些决定、系统现在怎么工作；(2) 用户复述，助手只指差距并考问。要求详细优先（理解比篇幅重要），讲解、交接卡、地图、差距清单要含背景、现象、判断依据、证据原文、命令和输出，做到隔几个月只看文件也能复现；用平实语言，引用代码带 文件:行号。模式：card=交接卡落盘收尾，quick=地图落盘不被考，不带参数=全部七步。"
     }
    ],
    "edges": [
     {
-     "source": "pyauto-credentials",
-     "target": "routing-audit",
+     "source": "fts-unigram-tokenizer-eval",
+     "target": "memory-hub",
      "name": "APPLIES_TO",
-     "fact": "团队服务端日志接口当前不接受 API token 认证，routing 审计可通过在本机 .env 配置 PYAUTO_USER/PYAUTO_PASSWORD 恢复拉取（或服务端放开 token 访问）；截至记录时认证未恢复，审计仅能用本机数据、团队快照缺失，结论覆盖面受限。"
+     "fact": "fts-unigram-tokenizer-eval 是针对 memory-hub 词法搜索的离线分词器评估，未改动生产代码与线上服务；结论之一是微信分词规则不能原样搬到 memory-hub，因为其长 prompt 查询按 OR 拼接，2 字母英文词、Porter 词干化、拆驼峰和按 df 过滤高频英文词在此均有害。"
+    },
+    {
+     "source": "fts-trigram-r4-scheme",
+     "target": "fts-unigram-tokenizer-eval",
+     "name": "RECOMMENDED_IN",
+     "fact": "助手在 fts-unigram-tokenizer-eval 中推荐 R4 方案：同表加一列英文 trigram 补回子串匹配，召回 −0.46pp、索引 21.6 MB（现状 80 MB）、p95 约 60 ms（现状 179 ms），是唯一过门槛的方案；截至会话结束为助手建议，用户尚未拍板。"
+    },
+    {
+     "source": "memory-hub",
+     "target": "memories-fts-trigger-sync",
+     "name": "IMPLEMENTS",
+     "fact": "memory-hub 的 memories_fts 表由触发器在同一事务内同步维护（database.py:2006-2025）；若拆成独立 SQLite 库，因触发器不能跨库写，必须改为入队 + 后台消费，搜索将产生滞后。"
+    },
+    {
+     "source": "memory-hub",
+     "target": "jieba-shadow-channel",
+     "name": "IMPLEMENTS",
+     "fact": "memory-hub 的 jieba 影子通道已是入队 + 后台消费的同步模型，可用作拆独立库方案的参照，但开关关闭时队列只增不减是已知缺陷。"
+    },
+    {
+     "source": "memory-hub-handoff-docs",
+     "target": "memory-hub",
+     "name": "APPLIES_TO",
+     "fact": "memory-hub 仓库约定交接卡存 docs/handoffs/、系统地图存 docs/maps/ 并各自维护 README 索引；本次 FTS 评估文档依此放在该仓库而非 ObsidianVault。"
+    },
+    {
+     "source": "fts-unigram-tokenizer-eval",
+     "target": "Fable",
+     "name": "PLANS_TO_USE",
+     "fact": "用户计划让 Fable 基于 docs/handoffs/2026-12-10-fts-unigram-tokenizer-fable-prompt.md 中的 prompt 对 FTS 方案做进一步迭代优化；截至会话结束 prompt 已写好但 Fable 尚未实际运行，尚无实施确认。"
+    },
+    {
+     "source": "user",
+     "target": "absorb-handoff-workflow",
+     "name": "PREFERS",
+     "fact": "user 明确要求吸收内化按两阶段进行且顺序不能反：助手先详细讲解（背景、现象、依据、证据原文、命令输出、文件:行号 引用），再由 user 复述、助手指差距并考问；详细优先，理解比篇幅重要。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "routing-audit",
+      "input_name": "memory-hub",
+      "status": "exact",
+      "candidates": [
+       {
+        "uuid": "8e3b322d-6995-4a53-9f2f-58b0865dfc37",
+        "canonical_name": "memory-hub",
+        "match_basis": "exact",
+        "created_at": "2026-08-18T13:44:40.441816000+00:00",
+        "group_id": "project:obsidianvault",
+        "summary": "记忆索引与召回系统。recall 在 retrieval.py 的 _fts_query() 中使用 SQLite FTS5：把问题切成中文三字片段和英文单词，用 OR 拼成 MATCH 表达式查询 memories_fts 虚拟表并按 bm25 排序；因 trigram 分词对少于 3 字的片段匹配不到，代码另用二字词 instr 补查。\n\n原始日志召回配置已确认调整（经自动审核）：RAW_LO"
+       }
+      ]
+     },
+     {
+      "input_name": "fts-unigram-tokenizer-eval",
       "status": "new",
       "candidates": []
      },
      {
-      "input_name": "pyauto-credentials",
+      "input_name": "fts-trigram-r4-scheme",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "memories-fts-trigger-sync",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "jieba-shadow-channel",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "memory-hub-handoff-docs",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "Fable",
+      "status": "casefold",
+      "candidates": [
+       {
+        "uuid": "2367d33d-d800-4334-82b0-8d4e4f18e88a",
+        "canonical_name": "fable",
+        "match_basis": "casefold",
+        "created_at": "2026-11-04T12:40:06.964505000+00:00",
+        "group_id": "project:obsidianvault",
+        "summary": "用户计划让 fable 模型基于 memory-hub-review-context 文档 review memory-hub 流程并寻找优化提升空间；截至会话结束为既定下一步，尚无 review 结果。\nmemory-hub-review-context 文档位于项目相对路径 .claude/plans/MemoryHub全链路现状-Review上下文.md（截至会话结束未提交），内容含三条主流"
+       }
+      ]
+     },
+     {
+      "input_name": "user",
+      "status": "exact",
+      "candidates": [
+       {
+        "uuid": "3f952142-6f80-4b44-8718-2db8ade6d40f",
+        "canonical_name": "user",
+        "match_basis": "exact",
+        "created_at": "2026-09-04T11:53:47.003173000+00:00",
+        "group_id": "project:obsidianvault",
+        "summary": "中国大陆用户，本机为 Apple M1 Max 芯片的 MacBook，已持有 MacBook 和 NAS，家中有一台机械钢琴。\n\n长期从事 UE 构建与工具链工作，实践用多 agent 稳定推进事务；当前卡点是 review agent 成果——担心沦为只转述结果的「空壳」角色，焦虑深度排障被 AI 接管后退化（对应 Bainbridge 1983《自动化的讽刺》）。助手建议假设先行的协作练习（"
+       }
+      ]
+     },
+     {
+      "input_name": "absorb-handoff-workflow",
       "status": "new",
       "candidates": []
      }
@@ -588,149 +206,546 @@
   }
  },
  {
-  "memory_id": "01a2522c-e58c-7885-b7a4-2d5630a7d3db",
-  "session_id": "claude:maindev:c8254ac6-57b4-417e-ae0a-f35792690e14",
+  "memory_id": "01a26087-de19-767a-919f-958ed69a7e2c",
+  "session_id": "claude:obsidianvault:a298f884-9f20-4107-bb08-ae72e6854c7b",
   "session_version": null,
   "scope_type": "project",
-  "group_id": "project:maindev",
+  "group_id": "project:obsidianvault",
   "status": "review",
   "memory_status": "pending_extraction",
   "preview_attempts": 0,
-  "updated_at": "2026-12-07T20:33:05.124002Z",
-  "snapshot_token": "rs1:8c61884e4b3bf618a093c0452bcfa14c41d13b442bfa6a478f86761496b8916e",
-  "review_id": "01a25235-45f7-7b2c-821c-ed659543fde2",
-  "project_id": "maindev",
-  "memory_type": "dream_experience",
-  "summary": "skill routing 审计基线：unreal-cpp-workflow 连续 4 期 precision 最差，主因是多选非漏选",
-  "created_at": "2026-12-07T20:32:32.734880Z",
-  "entity_count": 4,
-  "edge_count": 3,
+  "updated_at": "2026-12-10T15:19:48.979411Z",
+  "snapshot_token": "rs1:8609f79c20bd142791eeca88cc0b9eae7f527106cbbb8272b52584384c25256a",
+  "review_id": "01a26088-9dc0-72a3-9a00-3848e34433b0",
+  "project_id": "obsidianvault",
+  "memory_type": "session_summary",
+  "summary": "Base directory for this skill: /Users/sun/Documents/ObsidianVault/.claude/skills",
+  "created_at": "2026-12-10T15:18:15.715695Z",
+  "entity_count": 5,
+  "edge_count": 5,
   "novelty": {
    "status": "completed",
-   "admission": "duplicate",
-   "rationale": "新记忆陈述的每项长期事实——整体指标（42%/60%/92%）、多选而非漏选的错误模式、unreal-cpp-workflow 连续 4 期最差（precision 0.09）、openspec-explore/main-plugins/teamcity-package-pipeline/engine-engine 的误选精度、main-source-projectlungfishcommandlets 漏选、榜单减少系 30 天窗口滚动而非修复、人工验收 0 例导致回放结论不可靠、engine-engine 记录项目对引擎的修改——均已在候选 1（同一日 2026-11-23 的审计会话总结）中以同等或更详细的形式覆盖，未新增条件、边界、原因或决策。"
+   "admission": "evolution",
+   "rationale": "新记忆重复确认了候选中已有的 Memory Hub 架构边界和微信 OneOrBinaryTokenizer 分词规则，但新增了历史候选未覆盖的长期事实：Porter 词干化在 memory-hub 长查询场景实测 −5.1pp 故不采用、各微信规则在 memory-hub 的逐项采纳结论、以及 R1 召回 −1.62pp 低于既定 −1pp 门槛的评估结果，构成对 rank 10 与 rank 6 的 REFINES。"
   },
-  "distilled_content": "2026-11-23 routing 审计结果：完全一致率 42%，precision 60%，recall 92%，错误模式是选得太多而非漏选。误选重灾区：unreal-cpp-workflow precision 0.09（连续 4 期最差）、openspec-explore 与 main-plugins precision 0、teamcity-package-pipeline 0.17、engine-engine 0.33。唯一漏选上榜的是 main-source-projectlungfishcommandlets（recall 0.33，prompt 点名其目录文件仍未选中）。注意：榜单减少 9 个 skill 大多是旧误选案例滚出 30 天窗口所致，并非 description 修好；且人工验收确认仍为 0 例，回放测试结论可靠性不足。engine-engine 类 skill 的陷阱：它记录的是项目对引擎的修改而非通用原理，讲引擎源码的 prompt 会误选中它。",
+  "distilled_content": "首个用户目标：Base directory for this skill: /Users/sun/Documents/ObsidianVault/.claude/skills/memory-hub # Memory Hub（Agent 中心记忆网关） Memory Hub 是 Agent 访问中心记忆服务的唯一入口。它通过 HTTP 对接部署在 `10.77.77.6` 的 Graphiti（Graphiti 用 Neo4j 持久化），自身只维护控制面元数据（SQLite）和 session 文件存储（本地文件系统），**不直接读写 Neo4j**。 ```text User ── Agent ── MCP / HTTP ──> Memory Hub ── HTTP ──> Graphiti ──> Neo4j │ ├── SQLite metadata（files/sessions/versions/memories/outbox） └── 本地 session 文件存储（不可变、按 SHA-256 去重） ``` 核心边界（务必记住）： - 完整 session JSON 只能通过独立文件上传通道保存；普通 memory 请求和 Graphiti episode 中**不得内嵌**大块 session/content。 - 每条记忆必须绑定唯一 `session_id` 和一个确定的 `session_version`；同一 session 多次更新逻辑覆盖 `latest`、物理保留全部不可变版本。 - Memory 写入先落 SQLite outbox（可靠），再异步投递 Graph。最近用户目标：纯单词还是要能分割开的吧，按空格，纯单词的不切 1. 这种岂不是要索引、遍历两遍，不太合适的样子2.可以 3.可以 4 要， 先继续讨论； 单词要转成小写 我之前发你的提到了分词方案了吧 分词具体怎么切（src/common/core/fts/tokenizer/OneOrBinaryTokenizer.cpp) 对 UTF-8 输入逐字符分类：BMP字母 / BMP数字 / 符号 / 其它（含中日韩） / 辅助平面。规则： 1. 连续 ASCII 字母 → 一个英文词，转小写 + Porter stemming（词干化，可用 skip_stemming 参数关闭） 2. 连续数字 → 一个数字 token 3. 符号 → 默认丢弃（need_symbol 参数可保留） 4. 其它字符（中文、日文、emoji 等）→ 每个字一个 token（开源版里 m_needBinary 恒为 false，类名里的 \"Binary\"(bigram）路径未启用） 5. 每个 token 再经 NFKD 归一化（macOS/iOS 侧用 CFStringNormalize(kCFStringNormalizationFormKD) 配置），可选 chinese_traditional_to_simplified 做繁→简转换（简体能搜到繁体） 官方注释里的例子：\"The phone number of 张三 is 12345\" → the, phone, number, of, 张, 三, is, 12345。会话结果：不是 bug：R1 能匹配上的正项，R5 一个都没丢（0 条），损失全部来自**排序噪声**。Porter 把查询里原本很具体的词形归并成了泛化的词干： | 查询词 | 命中文档数（无 Porter → 有 Porter） | |---|---| | skills | 877 → 2802 | | running | 147 → 1830 | | builds | 55 → 1099 | | ins | 0 → 1776（被词干化成了 `in`） | | named | 32 → 692 | 微信搜聊天，用户输入的是短关键词，词干化能提升召回。memory-hub 的查询是长篇 agent 提示词，各个词按 OR 拼起来，词干化反而把噪声放大了。**这条规则不适合这里。** ## 汇总：微信规则逐条在 memory-hub 上的实测 | 规则 | 结果 | 建议 | |---|---|---| | 英文按整词、转小写；符号丢弃 | R1：−1.62pp，索引 10.8 MB，p95 39 ms | ✅ 采用 | | 中文等每字一个 token | 同上 | ✅ 采用 | | Porter 词干化 | −5.1pp（R5 对比 R1） | ❌ 不采用，相当于微信的 `skip_stemming` | | 字母/数字拆开（`ue5`→`ue 5`） | ±0 | ✅ 采用，与微信保持一致，没有代价 | | 英文前缀查询 `path*` | +0.3pp，p95 +13 ms | 可有可无，倾向不加 | | 英文 trigram 第二列 | −0.46pp，但要索引两遍 | ❌ 你已否决 | | 繁转简 | 未测（语料基本是简体） | 不做 | ## 需要你决定：R1 没过我之前写死的门槛 单索引的最优方案 R1，召回比现状低 1.62pp（CI −2.15~−1.09），而第一阶段定的门槛是「不低于 −1pp」。按 verify-first 的规矩，我不能自己放宽门槛。可选的路： 1. **接受 R1，把门槛改成 −2pp**。理由：标注正项本来就偏向 trigram，实际差距可能更小；换来的是体积约为原来的 1/7（80→10.8 MB）、p95 快约 4.6 倍（179→39 ms）、只剩一套分词。 2. **再试一轮只改查询侧、不加索引的方案**：剩余损失里 71% 是排序问题，主要是 `tool`、`user`、`one` 这类泛化英文词在 OR 查询里抢了排名。可以仿照现有 `_GENERIC_CJK_CHARS` 给英文加一个高频词过滤，跑一轮就能看出能不能回到 −1pp 以内。如果不行，再回到选项 1。 我倾向 **2**：成本只是几分钟的离线评估，而且不改变「一套索引、遍历一遍」的形态。你看呢？",
   "proposed": {
    "entities": [
     {
-     "name": "skill-routing",
+     "name": "memory-hub",
+     "type": "Service",
+     "summary": "Agent 访问中心记忆服务的唯一入口：经 HTTP 对接 Graphiti（Neo4j 持久化），自身只维护 SQLite 控制面元数据与本地不可变 session 文件存储（按 SHA-256 去重），不直接读写 Neo4j；本轮在其上逐条实测微信分词规则以定 FTS 方案。"
+    },
+    {
+     "name": "OneOrBinaryTokenizer",
+     "type": "Tool",
+     "summary": "微信开源 FTS 分词器（src/common/core/fts/tokenizer/OneOrBinaryTokenizer.cpp）：对 UTF-8 逐字符分类，连续 ASCII 字母成词并转小写 + Porter stemming（skip_stemming 可关），连续数字成一个 token，符号默认丢弃（need_symbol 可保留），中日韩等每字一 token（开源版 m_needBinary 恒为 false，bigram 路径未启用），token 再经 NFKD 归一化，可选繁转简。"
+    },
+    {
+     "name": "memory-hub-fts-r1",
      "type": "Concept",
-     "summary": "技能（skill）路由选择机制。2026-11-23 审计结果：完全一致率 42%、precision 60%、recall 92%，错误模式是选得太多而非漏选；误选重灾区还包括 openspec-explore 与 main-plugins（precision 0）、teamcity-package-pipeline（0.17）。注意：榜单减少 9 个 skill 大多是旧误选案例滚出 30 天窗口所致，并非 description 修好；人工验收确认仍为 0 例，回放测试结论可靠性不足。"
+     "summary": "memory-hub 单索引分词方案 R1：英文整词转小写、符号丢弃、中日韩每字一 token、字母/数字拆分（ue5→ue 5）、关闭 Porter 词干化、无 trigram 第二列。实测召回比现状低 1.62pp（CI −2.15~−1.09），未达第一阶段 −1pp 门槛；换来索引 10.8MB（约为原 80MB 的 1/7）、p95 39ms（原 179ms）。英文前缀查询 path* 仅 +0.3pp、p95 +13ms，倾向不加。"
     },
     {
-     "name": "unreal-cpp-workflow",
-     "type": "Tool",
-     "summary": "技能（skill）。截至 2026-11-23 routing 审计，precision 仅 0.09，连续 4 期为误选最严重的 skill。"
+     "name": "memory-hub-fts-no-trigram",
+     "type": "Decision",
+     "summary": "用户明确否决在 memory-hub FTS 中使用英文 trigram 第二索引列，理由是需要索引、遍历两遍；实测该列 −0.46pp。"
     },
     {
-     "name": "engine-engine",
-     "type": "Tool",
-     "summary": "技能（skill），记录的是项目对引擎的修改而非通用引擎原理；讲引擎源码的 prompt 会误选中它。2026-11-23 routing 审计 precision 0.33。"
-    },
-    {
-     "name": "main-source-projectlungfishcommandlets",
-     "type": "Tool",
-     "summary": "技能（skill），2026-11-23 routing 审计中唯一漏选上榜者（recall 0.33），prompt 点名其目录文件时仍未被选中。",
-     "suggested_canonical": "Main/Source/ProjectLungfishCommandlets/"
+     "name": "memory-hub-fts-query-filter",
+     "type": "Concept",
+     "summary": "助手建议的查询侧补救方案：仿现有 _GENERIC_CJK_CHARS 给英文加高频泛词过滤，以弥补 R1 剩余排序损失；助手建议，尚无确认/实施证据。"
     }
    ],
    "edges": [
     {
-     "source": "unreal-cpp-workflow",
-     "target": "skill-routing",
-     "name": "LOW_PRECISION_IN",
-     "fact": "截至 2026-11-23 审计，unreal-cpp-workflow 在 skill routing 中 precision 仅 0.09，连续 4 期为误选重灾区之首。"
+     "source": "memory-hub-fts-r1",
+     "target": "OneOrBinaryTokenizer",
+     "name": "ADAPTS_FROM",
+     "fact": "memory-hub 单索引方案 R1 在微信 OneOrBinaryTokenizer 规则上逐条实测裁剪：采用英文整词转小写（用户明确要求单词转小写）、符号丢弃、中日韩每字一 token、字母/数字拆分（实测 ±0 无代价），关闭 Porter 词干化，繁转简未测不做。"
     },
     {
-     "source": "engine-engine",
-     "target": "skill-routing",
-     "name": "LOW_PRECISION_IN",
-     "fact": "engine-engine 在 2026-11-23 routing 审计中 precision 0.33；它记录的是项目对引擎的修改而非通用引擎原理，因此讲引擎源码的 prompt 会误选中它。"
+     "source": "memory-hub-fts-r1",
+     "target": "memory-hub",
+     "name": "EVALUATED_ON",
+     "fact": "R1 在 memory-hub 长篇 agent 提示词语料上实测召回比现状低 1.62pp（CI −2.15~−1.09），未过第一阶段写死的 −1pp 门槛，但索引从 80MB 降到 10.8MB、p95 从 179ms 降到 39ms；剩余损失约 71% 是 tool、user、one 等泛化英文词在 OR 查询里抢排名的排序噪声。"
     },
     {
-     "source": "main-source-projectlungfishcommandlets",
-     "target": "skill-routing",
-     "name": "UNDERSELECTED_IN",
-     "fact": "main-source-projectlungfishcommandlets 是 2026-11-23 routing 审计中唯一漏选上榜的 skill（recall 0.33），prompt 点名其目录文件时仍未被选中。"
+     "source": "OneOrBinaryTokenizer",
+     "target": "memory-hub",
+     "name": "PORTER_STEMMING_UNFIT_FOR",
+     "fact": "Porter 词干化在 memory-hub 上实测 −5.1pp（R5 对比 R1），把查询里具体的词形归并成泛化词干（如 skills 命中 877→2802、ins 被词干化为 in 后 0→1776），在 OR 拼接的长查询中放大噪声，故不采用（等效微信的 skip_stemming）；该规则适合微信短关键词搜聊天场景，不适合 memory-hub。"
+    },
+    {
+     "source": "memory-hub-fts-no-trigram",
+     "target": "memory-hub",
+     "name": "APPLIES_TO",
+     "fact": "用户否决在 memory-hub FTS 中加英文 trigram 第二索引列，理由是这样要索引、遍历两遍不合适；实测该列 −0.46pp，微信侧也未启用对应 bigram 路径。"
+    },
+    {
+     "source": "memory-hub-fts-query-filter",
+     "target": "memory-hub-fts-r1",
+     "name": "PROPOSED_FOR",
+     "fact": "R1 未达 −1pp 门槛后助手提出两条路：1) 接受 R1 并把门槛放宽到 −2pp；2) 先在查询侧仿 _GENERIC_CJK_CHARS 加英文高频泛词过滤、不改变一套索引遍历一遍的形态，跑一轮离线评估看能否回到 −1pp 以内。助手倾向方案 2；截至会话结束用户尚未决定，无实施证据。"
     }
    ],
    "entity_resolution": {
     "resolution_status": "ok",
     "results": [
      {
-      "input_name": "skill-routing",
+      "input_name": "memory-hub",
       "status": "exact",
       "candidates": [
        {
-        "uuid": "5e71a476-eaf0-4a56-a36a-996f8bb9ffa6",
-        "canonical_name": "skill-routing",
+        "uuid": "8e3b322d-6995-4a53-9f2f-58b0865dfc37",
+        "canonical_name": "memory-hub",
         "match_basis": "exact",
-        "created_at": "2026-10-29T20:21:30.161525000+00:00",
-        "group_id": "project:maindev",
-        "summary": "skill-routing 的 skill description 编写必须遵守 skill-description-format-rules 格式约定：不得包含 `<` 或 `>` 字符，不得包含 `: `（冒号+空格），且需控制长度避免过长；该约定源自一次覆盖 274 个 skill description 的格式审计，发现 4 个含尖括号、6 个含 `: `、45 个过长。\nskill-ro"
+        "created_at": "2026-08-18T13:44:40.441816000+00:00",
+        "group_id": "project:obsidianvault",
+        "summary": "记忆索引与召回系统。recall 在 retrieval.py 的 _fts_query() 中使用 SQLite FTS5：把问题切成中文三字片段和英文单词，用 OR 拼成 MATCH 表达式查询 memories_fts 虚拟表并按 bm25 排序；因 trigram 分词对少于 3 字的片段匹配不到，代码另用二字词 instr 补查。\n\n原始日志召回配置已确认调整（经自动审核）：RAW_LO"
        }
       ]
      },
      {
-      "input_name": "unreal-cpp-workflow",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "73afed36-29a7-47b3-bd4c-a3dea47ff2d4",
-        "canonical_name": "unreal-cpp-workflow",
-        "match_basis": "exact",
-        "created_at": "2026-11-02T02:06:58.911992000+00:00",
-        "group_id": "project:maindev",
-        "summary": "2026-11-02 路由审计快照中 unreal-cpp-workflow 误选最多,precision 仅 0.09;助手建议收窄其 description 并走回放门,截至会话结束尚无用户确认或实施证据。\nrouting-audit-followups 包含收窄 unreal-cpp-workflow 的 description 并回放这一待交互处理事项，截至会话结束尚无用户批准或实施确认。"
-       }
-      ]
+      "input_name": "OneOrBinaryTokenizer",
+      "status": "new",
+      "candidates": []
      },
      {
-      "input_name": "engine-engine",
-      "status": "exact",
-      "candidates": [
-       {
-        "uuid": "07cb5201-9fa6-468b-ade4-44de703c2fc2",
-        "canonical_name": "engine-engine",
-        "match_basis": "exact",
-        "created_at": "2026-12-07T05:57:28.351217000+00:00",
-        "group_id": "project:maindev",
-        "summary": "本周 routing 审计报警 skill 中，engine-engine 存在「选太多」问题（6 个报警 skill 之一）。"
-       }
-      ]
+      "input_name": "memory-hub-fts-r1",
+      "status": "new",
+      "candidates": []
      },
      {
-      "input_name": "main-source-projectlungfishcommandlets",
-      "status": "suspected",
-      "candidates": [
-       {
-        "uuid": "7ffee4d8-3631-44c0-97a5-2f32097a294a",
-        "canonical_name": "Main/Source/ProjectLungfishCommandlets/",
-        "match_basis": "suspected",
-        "created_at": "2026-08-19T16:16:03.311605000+00:00",
-        "group_id": "project:maindev",
-        "summary": "The directory Main/Source/ProjectLungfishCommandlets/ is referenced in the context of exploring custom WorldPartition builder and Foliage-related commandlet patterns in ProjectLungfish. The search was"
-       }
-      ]
+      "input_name": "memory-hub-fts-no-trigram",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "memory-hub-fts-query-filter",
+      "status": "new",
+      "candidates": []
      }
     ]
    }
   },
-  "flags": [
-   {
-    "check": "novelty_duplicate",
-    "severity": "escalate",
-    "detail": "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
-   }
-  ],
+  "flags": [],
   "suggestion": {
-   "action": "escalate",
-   "auto": false,
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
    "reasons": [
-    "演进分析判 duplicate，需人工确认（acknowledge_novelty_warning）"
+    "确定性检查全过"
+   ]
+  }
+ },
+ {
+  "memory_id": "01a26045-5063-7a63-8592-29ef760968dc",
+  "session_id": "pi:obsidianvault:01a26038-4e81-71fb-b4fe-fbd548caae52",
+  "session_version": null,
+  "scope_type": "project",
+  "group_id": "project:obsidianvault",
+  "status": "review",
+  "memory_status": "pending_extraction",
+  "preview_attempts": 0,
+  "updated_at": "2026-12-10T14:06:22.179121Z",
+  "snapshot_token": "rs1:bb2e1b87f5e5b45ebc129356be967d1c808279f88f5725e014bed1b34f261a25",
+  "review_id": "01a26046-3777-7c58-9cff-97a5091286a2",
+  "project_id": "obsidianvault",
+  "memory_type": "session_summary",
+  "summary": "微信 好像聊天信息用到了 fts ，帮我用 rea 或者 网络上别的方法，帮我找出 FTS5 索引 是怎么做的，具体怎么分词的，我需要参考学习下",
+  "created_at": "2026-12-10T14:05:44.159264Z",
+  "entity_count": 6,
+  "edge_count": 6,
+  "novelty": {
+   "status": "completed",
+   "admission": "novel",
+   "rationale": "新记忆首次给出微信端 FTS5 索引的具体实现事实（wcdb_verbatim/wcdb_pinyin 分词器注册、OneOrBinaryTokenizer 的逐字符分词规则、AutoMergeFTSIndex 等），候选1/3/4/7 讨论的是 memory-hub 自身的 trigram 索引与查询改写，候选5 是微信数据库加密参数，主体与属性均不同，无任何候选覆盖这些长期事实。"
+  },
+  "distilled_content": "首个用户目标：微信 好像聊天信息用到了 fts ，帮我用 rea 或者 网络上别的方法，帮我找出 FTS5 索引 是怎么做的，具体怎么分词的，我需要参考学习下。最近用户目标：微信 好像聊天信息用到了 fts ，帮我用 rea 或者 网络上别的方法，帮我找出 FTS5 索引 是怎么做的，具体怎么分词的，我需要参考学习下。会话结果：调查完成。结论先行：**微信聊天搜索 = SQLite FTS5 虚表 + 自研分词器，数据库层就是腾讯开源的 WCDB（Tencent/wcdb)**，我直接把它的分词器源码拉下来读了，下面按「索引怎么建、词怎么分」讲清楚。 ## 本机二进制证据 `/Applications/WeChat.app/Contents/Resources/wechat.dylib`(350 MB，真身所在）字符串中确认： - `fts5` / `fts5_api` / `bm25` — 内嵌 SQLite FTS5 - `wcdb_one_or_bina…`、`WCDB`、`wcdb_verbati…`、`wcdb_pin…`、`need_symbol`、`WCDB.MergeIndex` — WCDB 的自定义分词器和 FTS 索引自动合并模块都在里面 ## 索引是怎么做的 WCDB 启动时（`src/common/core/CommonCore.cpp`）通过 `fts5_api` 往 SQLite 注册自定义 tokenizer module: | 注册名 | FTS 版本 | 实现类 | 用途 | |---|---|---|---| | `wcdb_verbatim` | **FTS5** | `OneOrBinaryTokenizer` | 正文搜索（聊天消息） | | `wcdb_pinyin` | **FTS5** | `PinyinTokenizer` | 拼音/首字母搜索（联系人） | | `wcdb_one_or_binary` / `WCDB` | FTS3 | `OneOrBinaryTokenizer` | 旧版兼容 | | `mmicu` | FTS3 | `MMICUTokenizer` | 仅 Android | 另有 FTS5 辅助函数 `substring_match_info`（多字段拼接成一列时精确定位命中位置，用于高亮/排序）和 `AutoMergeFTSIndexConfig`（二进制里的 `WCDB.MergeIndex`，自动合并 FTS 索引段，控制索引膨胀）。 建表由 WCDB ORM 生成，等价于： ```sql CREATE VIRTUAL TABLE msg_fts USING fts5(content, tokenize='wcdb_verbatim'); ``` ## 分词具体怎么切（`src/common/core/fts/tokenizer/OneOrBinaryTokenizer.cpp`) 对 UTF-8 输入逐字符分类：`BMP字母 / BMP数字 / 符号 / 其它（含中日韩） / 辅助平面`。规则： 1. **连续 ASCII 字母** → 一个英文词，转小写 + **Porter stemming**（词干化，可用 `skip_stemming` 参数关闭） 2. **连续数字** → 一个数字 token 3. **符号** → 默认丢弃（`need_symbol` 参数可保留） 4. **其它字符（中文、日文、emoji 等）→ 每个字一个 token**（开源版里 `m_needBinary` 恒为 false，类名里的 \"Binary\"(bigram）路径未启用） 5. 每个 tok",
+  "proposed": {
+   "entities": [
+    {
+     "name": "wechat-message-search",
+     "type": "Concept",
+     "summary": "微信聊天消息搜索的实现方案：数据库层为腾讯开源的 WCDB（Tencent/wcdb），在 SQLite 之上通过 FTS5 虚表做正文索引，并注册了自定义分词器。二进制字符串证据确认其内嵌 fts5/bm25 与 WCDB 自定义 tokenizer。建表由 WCDB ORM 生成，等价于 CREATE VIRTUAL TABLE msg_fts USING fts5(content, tokenize='wcdb_verbatim')。"
+    },
+    {
+     "name": "wcdb",
+     "type": "Project",
+     "summary": "腾讯开源的数据库层（Tencent/wcdb），构建于 SQLite 之上。启动时通过 fts5_api 向 SQLite 注册自定义 tokenizer module：wcdb_verbatim（FTS5，正文搜索）、wcdb_pinyin（FTS5，拼音/首字母联系人搜索）、wcdb_one_or_binary/WCDB（FTS3 旧版兼容）、mmicu（FTS3，仅 Android）；另提供 FTS5 辅助函数 substring_match_info 与索引自动合并配置 AutoMergeFTSIndexConfig。"
+    },
+    {
+     "name": "OneOrBinaryTokenizer",
+     "type": "Tool",
+     "summary": "WCDB 的 FTS5 正文分词器（仓库相对路径 src/common/core/fts/tokenizer/OneOrBinaryTokenizer.cpp），注册名为 wcdb_verbatim。对 UTF-8 输入逐字符分类：连续 ASCII 字母合并为一个词、转小写并做 Porter stemming（可用 skip_stemming 参数关闭）；连续数字为一个 token；符号默认丢弃（need_symbol 参数可保留）；其它字符（中文、日文、emoji 等）每字一个 token；开源版 m_needBinary 恒为 false，bigram 路径未启用。"
+    },
+    {
+     "name": "PinyinTokenizer",
+     "type": "Tool",
+     "summary": "WCDB 的 FTS5 拼音分词器，注册名为 wcdb_pinyin，用于拼音/首字母搜索（联系人场景）。"
+    },
+    {
+     "name": "substring_match_info",
+     "type": "Tool",
+     "summary": "WCDB 提供的 FTS5 辅助函数，在多字段拼接成一列时精确定位命中位置，用于搜索高亮与排序。"
+    },
+    {
+     "name": "WCDB.MergeIndex",
+     "type": "Tool",
+     "summary": "WCDB 的 FTS 索引自动合并模块（对应源码 AutoMergeFTSIndexConfig），自动合并 FTS 索引段以控制索引膨胀。"
+    }
    ],
-   "removals": []
+   "edges": [
+    {
+     "source": "wechat-message-search",
+     "target": "wcdb",
+     "name": "USES",
+     "fact": "微信聊天消息搜索的数据库层是腾讯开源的 WCDB（Tencent/wcdb），该结论由助手在本机二进制字符串中确认 fts5/bm25 与 WCDB 自定义 tokenizer 符号后得出。"
+    },
+    {
+     "source": "wcdb",
+     "target": "OneOrBinaryTokenizer",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 在启动时（仓库相对路径 src/common/core/CommonCore.cpp）通过 fts5_api 把 OneOrBinaryTokenizer 注册为 FTS5 分词器 wcdb_verbatim，用于聊天消息正文搜索。"
+    },
+    {
+     "source": "wcdb",
+     "target": "PinyinTokenizer",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 把 PinyinTokenizer 注册为 FTS5 分词器 wcdb_pinyin，用于拼音/首字母搜索（联系人）。"
+    },
+    {
+     "source": "wcdb",
+     "target": "substring_match_info",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 提供 FTS5 辅助函数 substring_match_info，在多字段拼接成一列时精确定位命中位置，用于高亮与排序。"
+    },
+    {
+     "source": "wcdb",
+     "target": "WCDB.MergeIndex",
+     "name": "IMPLEMENTS",
+     "fact": "WCDB 的 WCDB.MergeIndex（源码 AutoMergeFTSIndexConfig）自动合并 FTS 索引段，以控制索引膨胀。"
+    },
+    {
+     "source": "wechat-message-search",
+     "target": "OneOrBinaryTokenizer",
+     "name": "USES",
+     "fact": "微信聊天消息正文索引的建表由 WCDB ORM 生成，等价于 CREATE VIRTUAL TABLE msg_fts USING fts5(content, tokenize='wcdb_verbatim')，即使用 OneOrBinaryTokenizer 分词。"
+    }
+   ],
+   "entity_resolution": {
+    "resolution_status": "ok",
+    "results": [
+     {
+      "input_name": "wechat-message-search",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "wcdb",
+      "status": "exact",
+      "candidates": [
+       {
+        "uuid": "579c5238-068e-458f-b5bc-f97d0d6d2374",
+        "canonical_name": "wcdb",
+        "match_basis": "exact",
+        "created_at": "2026-12-01T20:38:24.559558000+00:00",
+        "group_id": "project:obsidianvault",
+        "summary": "微信 4.x 的数据库存储目录 db_storage（Windows 与 macOS 均在 xwechat_files/<wxid>/db_storage）不再使用 SQLCipher 3 标准参数，改用微信自家数据库库 WCDB。\n微信 4.x 的 db_storage 使用的 WCDB 采用 SQLCipher 4 参数加密：kdf_iter=256000、HMAC-SHA512，并有 sql"
+       }
+      ]
+     },
+     {
+      "input_name": "OneOrBinaryTokenizer",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "PinyinTokenizer",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "substring_match_info",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "WCDB.MergeIndex",
+      "status": "new",
+      "candidates": []
+     }
+    ]
+   }
+  },
+  "flags": [],
+  "suggestion": {
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
+   "reasons": [
+    "确定性检查全过"
+   ]
+  }
+ },
+ {
+  "memory_id": "01a25ec2-b792-77a0-acef-1d5498f863c2",
+  "session_id": "claude:memory-hub:c7cb83ad-0bf7-4c4d-b315-318f6178d77c",
+  "session_version": null,
+  "scope_type": "project",
+  "group_id": "project:memory-hub",
+  "status": "review",
+  "memory_status": "pending_extraction",
+  "preview_attempts": 0,
+  "updated_at": "2026-12-10T07:03:15.825261Z",
+  "snapshot_token": "rs1:6cb2d8ec368b44acda74f2e4247f24a9122383b407a3542440b4667371f63245",
+  "review_id": "01a25ec3-0924-767f-879d-cc4d376aece8",
+  "project_id": "memory-hub",
+  "memory_type": "session_summary",
+  "summary": "Please carry out this task from my Orca coordinator by following the brief I pas",
+  "created_at": "2026-12-10T07:02:49.867713Z",
+  "entity_count": 2,
+  "edge_count": 1,
+  "novelty": {
+   "status": "completed",
+   "admission": "evolution",
+   "rationale": "新记忆包含历史候选未覆盖的新事实（凭据脱敏规则集、P0 计数归零、worktree 重置到 00a2400 并重放补丁、未提交未推送），且与候选10就『下一个 schema 版本 39 的归属』存在互不相容的在途声明，故为 evolution。"
+  },
+  "distilled_content": "首个用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_fef7c8302e99 The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。最近用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_dfa3b1759afd The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。会话结果：The fix round is finished. All three fixes are in, and P0's credential counter now finds 0 leftovers on both frozen copies. The worktree now sits on origin/main `00a2400`, with nothing committed or pushed. **Moving to `00a2400`:** - I saved all my changes as a patch, reset the worktree to origin/main and replayed the patch. It applied cleanly with no conflicts. - `execution_trace.py` keeps both the new Antigravity parsing and my new redaction rules. The schema version on the new base was still 38, so this work moves it to 39. **1. Credential leaks (the blocking item):** - New shared rules catch: - environment-variable assignments with password/token/secret/key-type names, in the `X=`, `export`, `set` and `$env:` forms; - `-p<value>` on mysql and related commands; a bare `-p` (prompt) and uppercase `-P` (port) are left alone; - `sshpass -p` and the `--password` family of flags. - A final catch-all pass uses exactly the same patterns as P0's leftover counter. - The rules run in both `redact_sensitive_text` and `TraceRedactor`, so experience cards get them in both strict and basic modes. - Index chunks never split a `[REDACTED…]` placeholder at their edge. - New tests cover 24 positive and 15 negative cases, plus an Antigravity session run through both modes and through chunking. No existing assertions needed changing. - Recount on the frozen copies (read-only, counts only, nothin",
+  "proposed": {
+   "entities": [
+    {
+     "name": "execution-trace",
+     "type": "Tool",
+     "summary": "execution_trace.py 模块，负责执行轨迹（execution trace）的解析与敏感信息脱敏，产出 experience cards；包含 Antigravity 会话解析；本轮修复后 schema 版本为 39。"
+    },
+    {
+     "name": "credential-redaction-rules",
+     "type": "Convention",
+     "summary": "execution_trace.py 中的共享凭证脱敏规则：捕获含 password/token/secret/key 类名称的环境变量赋值（X=、export、set、$env: 四种形式）、mysql 及相关命令的 -p<value>（裸 -p 提示与大写 -P 端口不误伤）、sshpass -p 及 --password 系列参数；最后一道兜底 pass 使用与 P0 残留计数器完全相同的模式。规则同时运行于 redact_sensitive_text 和 TraceRedactor，使 experience cards 在 strict 与 basic 两种模式下都生效；索引分块不会在边缘切断 [REDACTED…] 占位符。"
+    }
+   ],
+   "edges": [
+    {
+     "source": "execution-trace",
+     "target": "credential-redaction-rules",
+     "name": "IMPLEMENTS",
+     "fact": "execution_trace.py 在 redact_sensitive_text 和 TraceRedactor 两处实现同一套凭证脱敏规则（覆盖环境变量赋值、mysql -p<value>、sshpass -p、--password 系列，并有与 P0 残留计数器同模式的兜底 pass），保证 experience cards 在 strict 和 basic 模式下脱敏一致，且索引分块不会切断 [REDACTED…] 占位符。"
+    }
+   ],
+   "entity_resolution": {
+    "resolution_status": "ok",
+    "results": [
+     {
+      "input_name": "execution-trace",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "credential-redaction-rules",
+      "status": "new",
+      "candidates": []
+     }
+    ]
+   }
+  },
+  "flags": [],
+  "suggestion": {
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
+   "reasons": [
+    "确定性检查全过"
+   ]
+  }
+ },
+ {
+  "memory_id": "01a25e1d-8f1c-7c0a-a1c2-f57215a2fb82",
+  "session_id": "claude:memory-hub:c7cb83ad-0bf7-4c4d-b315-318f6178d77c",
+  "session_version": null,
+  "scope_type": "project",
+  "group_id": "project:memory-hub",
+  "status": "review",
+  "memory_status": "pending_extraction",
+  "preview_attempts": 0,
+  "updated_at": "2026-12-10T04:03:03.907103Z",
+  "snapshot_token": "rs1:13d8aff65dd8f0b98220c87a9da1a1a7b22a7895a10c34e905e255167571fe99",
+  "review_id": "01a25e1d-c7af-72af-8613-7a19694e8305",
+  "project_id": "memory-hub",
+  "memory_type": "session_summary",
+  "summary": "Please carry out this task from my Orca coordinator by following the brief I pas",
+  "created_at": "2026-12-10T04:02:19.392613Z",
+  "entity_count": 2,
+  "edge_count": 1,
+  "novelty": {
+   "status": "completed",
+   "admission": "novel",
+   "rationale": "新记忆包含历史候选均未覆盖的长期事实：raw-log recall P1 在 raw-log-recall-p1 worktree 完成、schema 39 按步骤分块且入库前脱敏、后台索引不超过约 5% 占空比、未覆盖时 index_complete=false、新增 POST /v1/sessions/evidence/search 与 GET /v1/sessions/{id}/steps 端点、RAW_LOG_RECALL_MODE/ROLLOUT 开关默认关闭、测试 1763 passed。候选2虽同属 memory-hub 会话总结但讨论 human cards/experience_refs，候选7涉及 search-v2 代理，均不覆盖上述事实，无法构成 CONFIRMS/REFINES 等关系。"
+  },
+  "distilled_content": "首个用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_fef7c8302e99 The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。最近用户目标：Please carry out this task from my Orca coordinator by following the brief I pasted below. You are working inside Orca, a multi-agent IDE. You are a dispatched worker. Your coordinator receives mail you send with no recipient. Your task ID is: task_fef7c8302e99 The coordinator cannot see this terminal. Reach it with the `orca orchestration` commands below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless the task asks. An unthreaded status to your own coordinator is recorded passively and does not wake it when sent without --item. Use task-update --note for progress. When you answer agent mail, answer only what it asks (you can reply to the same messag。会话结果：I've finished P1 of raw-log recall (the R route) in the `raw-log-recall-p1` worktree, and every switch defaults to off. Nothing is committed, pushed or deployed. The full test suite passes: 1763 passed, 4 skipped, up from a baseline of 1742 passed with no earlier failures. **What it does:** - **Raw-log index (schema 39):** each session's latest full log is cut into one chunk per step. Secrets are redacted before anything is stored, and a test checks that five kinds of secret never reach the index. The full files themselves are untouched. - **When the index is built:** a session is queued when it gets a new version and is indexed in the background at no more than about 5% duty cycle. A search that reaches sessions not yet indexed indexes a few on the spot and says so (`index_complete=false`) rather than silently returning partial results. Deleting a session or project deletes its chunks too. - **Two new endpoints:** - `POST /v1/sessions/evidence/search` returns matches with a \"more\" flag, a \"truncated\" flag and the search limits. A query-syntax error comes back with a hint on how to fix it. - `GET /v1/sessions/{id}/steps?around=&window=` reads the redacted steps around a match. - Both use the same access rules as search-v2 and `GET /v1/sessions/{id}`. - **Switches:** `RAW_LOG_RECALL_MODE=off|shadow|on` and `RAW_LOG_RECALL_ROLLOUT=0..100`, bucketed stably on `hash(requester_sessi",
+  "proposed": {
+   "entities": [
+    {
+     "name": "raw-log-recall",
+     "type": "Project",
+     "summary": "会话原始日志召回（R 路由）项目。P1 已在 worktree raw-log-recall-p1 中实现，但截至会话结束未提交、未推送、未部署。核心机制：原始日志索引（schema 39）将每个会话的最新完整日志按步骤切成一块，入库前先做机密信息脱敏（有测试验证五类 secret 不进入索引），原始文件不改动；会话出现新版本时入队，后台以不超过约 5% 占空比建立索引，搜索遇到尚未索引的会话会现场补索引少量并返回 index_complete=false 而非静默返回部分结果；删除会话或项目会级联删除其分块。新增端点 POST /v1/sessions/evidence/search（返回 more 与 truncated 标记及搜索限额，查询语法错误附带修复提示）和 GET /v1/sessions/{id}/steps?around=&window=（读取命中位置附近已脱敏的步骤），两者复用 search-v2 与 GET /v1/sessions/{id} 的访问规则。"
+    },
+    {
+     "name": "raw-log-recall-switches",
+     "type": "Convention",
+     "summary": "raw-log-recall 的灰度开关约定：RAW_LOG_RECALL_MODE=off|shadow|on，RAW_LOG_RECALL_ROLLOUT=0..100，按请求方 session 哈希稳定分桶；P1 完成时所有开关默认关闭（off）。"
+    }
+   ],
+   "edges": [
+    {
+     "source": "raw-log-recall-switches",
+     "target": "raw-log-recall",
+     "name": "CONFIGURES",
+     "fact": "RAW_LOG_RECALL_MODE=off|shadow|on 与 RAW_LOG_RECALL_ROLLOUT=0..100 控制 raw-log-recall 的灰度启用，按请求方 session 哈希稳定分桶；截至 P1 完成（尚未提交/推送/部署）全部开关默认关闭。"
+    }
+   ],
+   "entity_resolution": {
+    "resolution_status": "ok",
+    "results": [
+     {
+      "input_name": "raw-log-recall",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "raw-log-recall-switches",
+      "status": "new",
+      "candidates": []
+     }
+    ]
+   }
+  },
+  "flags": [],
+  "suggestion": {
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
+   "reasons": [
+    "确定性检查全过"
+   ]
+  }
+ },
+ {
+  "memory_id": "01a25dc4-adf5-7750-b8c7-99095f1e3bdf",
+  "session_id": "antigravity:pi:75745551-2f65-4de7-8d5c-dec839aa96db",
+  "session_version": null,
+  "scope_type": "project",
+  "group_id": "project:pi",
+  "status": "review",
+  "memory_status": "pending_extraction",
+  "preview_attempts": 0,
+  "updated_at": "2026-12-10T02:28:08.959001Z",
+  "snapshot_token": "rs1:86f5750c83df7ee1cc7828562bb17766d42f1366f3aca981d4dec27cfa36c9c7",
+  "review_id": "01a25dc6-c624-7c72-8fb1-e6a98abac6f6",
+  "project_id": "pi",
+  "memory_type": "session_summary",
+  "summary": "packages/codemode 如何调试 这个插件，构建测试用例，我想了解学习这个库的使用，你也可以从更基础的地方来帮我打断点学习，vscode 设置好调试",
+  "created_at": "2026-12-10T02:27:17.644472Z",
+  "entity_count": 4,
+  "edge_count": 3,
+  "novelty": {
+   "status": "completed",
+   "admission": "novel",
+   "rationale": "新记忆的核心长期事实——Code Mode 用一段 JS 批量调工具、仅摘要回灌上下文以降低轮次与 token 成本，以及必须用 quickjs-wasi 沙箱承载不可信模型代码（一个 VM=一个独立 WASM 实例+独立线性内存，宿主仅注入 bridge 回调）——未被任何候选覆盖。候选 1 只涉及 packages/codemode 的调试脚本、测试用例与 VS Code 配置，虽同库但回答的是不同事实问题；候选 2/4 是 Chat Hub 工具注册门禁，候选 3 是会话 checkpoint 机制，主题均不同，不构成 CONFIRMS/SUPERSEDES/REFINES/CONTRADICTS。"
+  },
+  "distilled_content": "首个用户目标：packages/codemode 如何调试 这个插件，构建测试用例，我想了解学习这个库的使用，你也可以从更基础的地方来帮我打断点学习，vscode 设置好调试命令和测试代码、参数。最近用户目标：读 node_modules/quickjs-wasi/README.md ，和pi中使用的代码，引入 沙箱的意义和作用是什么？。会话结果：引入 `quickjs-wasi` 沙箱解决两个层次的问题：**为什么让模型写 JS 调工具（Code Mode）**，以及**为什么必须把这段 JS 放进 WASM 沙箱里跑**。 --- ### 一、为什么引入 Code Mode（先看业务问题） **问题**：传统 Agent 模式下，每次工具调用都要经过一轮 LLM 推理，且所有中间结果都会进入上下文窗口。 **具体例子**：模型需要读取 200 个文件（或翻 10 页 MCP 接口）筛选出报错行，或者项目接了上百个 MCP 工具。 - 传统模式：来回 10~200 轮推理，大量无关的中间 JSON 挤爆上下文，耗时和 token 成本剧增；上百个 MCP 工具的 schema 全部塞进 prompt 也会占满额度。 - Code Mode（见 [packages/coding-agent/src/core/agent-session.ts](file:///Users/sun/Documents/GitHub/pi/packages/coding-agent/src/core/agent-session.ts#L1591) 与 [packages/coding-agent/src/extensions/mcp/index.ts](file:///Users/sun/Documents/GitHub/pi/packages/coding-agent/src/extensions/mcp/index.ts#L520)）： - 模型一次写出一段 JS，在脚本里用 `await Promise.all(...)`、`filter`、`map` 批量调用 `tools.*` 并做数据清洗，**只有脚本最终 `text()` / `return` 的摘要进入 LLM 上下文**。 - MCP 工具默认采用 `exposure: \"codemode\"`，不提前把全部 schema 暴露给模型，脚本运行时按需调用 `api()` 动态发现工具签名。 --- ### 二、为什么必须用 `quickjs-wasi` 沙箱（而不是 `eval` / Node `vm` / `bash`） 模型写的代码属于**不可信输入**。结合 [node_modules/quickjs-wasi/README.md](file:///Users/sun/Documents/GitHub/pi/node_modules/quickjs-wasi/README.md) 与 pi 中的实现，沙箱承担了 4 个不可替代的作用： 1. **最小权限的能力隔离（Capability Isolation）** - `quickjs-wasi` 采用「一个 VM = 一个独立 WASM 实例 + 独立线性内存」，默认没有任何文件系统、网络、环境变量、`process`、`require`、`fetch` 或定时器。 - 在 [packages/codemode/src/runtime/vm.ts](file:///Users/sun/Documents/GitHub/pi/packages/codemode/src/runtime/vm.ts#L254) 中，宿主只向 VM 注入唯一的 `bridge` 回调函数。脚本**唯一能做的事就是调用",
+  "proposed": {
+   "entities": [
+    {
+     "name": "pi-codemode",
+     "type": "Project",
+     "summary": "pi 仓库的 packages/codemode 包，实现 Code Mode 运行时：模型一次写出一段 JS，在脚本内用 await Promise.all/filter/map 批量调用 tools.* 并做数据清洗，只有脚本最终 text()/return 的摘要进入 LLM 上下文；其 runtime/vm.ts 中宿主只向沙箱 VM 注入唯一的 bridge 回调，脚本仅能经该桥调用宿主能力。"
+    },
+    {
+     "name": "quickjs-wasi",
+     "type": "Tool",
+     "summary": "QuickJS 编译为 WASM 的沙箱运行时（pi 仓库 node_modules/quickjs-wasi）：一个 VM = 一个独立 WASM 实例 + 独立线性内存，默认没有任何文件系统、网络、环境变量、process、require、fetch 或定时器，用于以最小权限隔离方式运行模型生成的不可信 JS。"
+    },
+    {
+     "name": "pi-coding-agent",
+     "type": "Project",
+     "summary": "pi 仓库的 packages/coding-agent 包，集成 Code Mode：src/core/agent-session.ts 与 src/extensions/mcp/index.ts 实现批量工具调用与上下文裁剪；MCP 工具默认采用 exposure: \"codemode\"，不预先把全部工具 schema 塞进 prompt，脚本运行时按需调用 api() 动态发现工具签名。"
+    },
+    {
+     "name": "user",
+     "type": "Person",
+     "summary": "用户正在学习 pi 仓库的 Code Mode：希望了解 packages/codemode 的调试方法、构建测试用例并在 VSCode 配置调试命令与参数；同时询问了引入 quickjs-wasi 沙箱的意义和作用。"
+    }
+   ],
+   "edges": [
+    {
+     "source": "pi-coding-agent",
+     "target": "pi-codemode",
+     "name": "USES",
+     "fact": "pi 的 Code Mode 由 packages/coding-agent（src/core/agent-session.ts、src/extensions/mcp/index.ts）集成 packages/codemode 实现：相比传统 Agent 每轮工具调用都要一次 LLM 推理且中间结果挤占上下文，Code Mode 让模型一次写出 JS 批量调用 tools.* 并清洗数据，只有脚本最终 text()/return 的摘要进入 LLM 上下文；MCP 工具默认 exposure: \"codemode\"，schema 不预置进 prompt，运行时经 api() 动态发现。"
+    },
+    {
+     "source": "pi-codemode",
+     "target": "quickjs-wasi",
+     "name": "USES",
+     "fact": "packages/codemode 使用 quickjs-wasi 沙箱运行模型生成的不可信 JS：每个 VM 是独立 WASM 实例加独立线性内存，默认无文件系统/网络/环境变量/process/require/fetch/定时器，宿主在 src/runtime/vm.ts 中只注入唯一 bridge 回调，脚本唯一能做的就是经该桥调用宿主能力。"
+    },
+    {
+     "source": "user",
+     "target": "pi-codemode",
+     "name": "LEARNING",
+     "fact": "用户提出想学习 packages/codemode：希望了解该插件的调试方式、构建测试用例，并在 VSCode 中配置好调试命令、测试代码与参数，还想从更基础处打断点学习；随后询问了 pi 引入 quickjs-wasi 沙箱的意义（调试配置部分在会话结果中尚无交付证据）。"
+    }
+   ],
+   "entity_resolution": {
+    "resolution_status": "ok",
+    "results": [
+     {
+      "input_name": "pi-codemode",
+      "status": "exact",
+      "candidates": [
+       {
+        "uuid": "1d4dd2d5-7a1b-45de-9263-bfac0867d7a4",
+        "canonical_name": "pi-codemode",
+        "match_basis": "exact",
+        "created_at": "2026-12-10T02:25:53.358722000+00:00",
+        "group_id": "project:pi",
+        "summary": "pi-codemode 提供 InlineCodemodeSandbox，作为在 Node.js 主线程中执行 QuickJS VM 的本地沙盒类，适合单步跟踪内部机制。\npi-codemode 提供 CodemodeSandbox，作为在 Node.js worker_threads 子线程中执行 QuickJS VM 的本地沙盒类。\npi-codemode 在隔离的 QuickJS VM 中执"
+       }
+      ]
+     },
+     {
+      "input_name": "quickjs-wasi",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "pi-coding-agent",
+      "status": "new",
+      "candidates": []
+     },
+     {
+      "input_name": "user",
+      "status": "new",
+      "candidates": []
+     }
+    ]
+   }
+  },
+  "flags": [],
+  "suggestion": {
+   "action": "approve",
+   "auto": true,
+   "content_mode": "curated",
+   "removals": [],
+   "reasons": [
+    "确定性检查全过"
+   ]
   }
  }
 ]
