@@ -1,4 +1,4 @@
-# 本地媒体同步：图片与大图、附件、语音
+# 本地媒体同步：图片与大图、附件、语音、视频
 
 用户要求同步消息“和各种图片、视频、附件”时，用这条流程把本机已经落盘的媒体自动关联进正式归档。不要让用户在微信里逐张“另存为”。源码和可复用工具都在技能的 `scripts/image_v2_sync/`。`/Volumes/Data/wechat-sync/validation/` 只存每次运行的证据，不放会被复用的脚本。
 
@@ -19,8 +19,8 @@ PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/py
 参数说明：
 
 - `--media-scope` 的取值：
-  - `pending`：所有待处理的图片、语音、附件任务。
-  - `conversation:<id>`：指定会话的全部历史图片、附件和语音。
+  - `pending`：所有待处理的图片、语音、附件、视频任务。
+  - `conversation:<id>`：指定会话的全部历史图片、附件、语音和视频。
   - `none`：不处理媒体。
 - `--no-collect`：只发布已有采集结果，不启动采集。
 
@@ -34,6 +34,7 @@ PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/py
 | 大图 | `.dat`、`_h.dat`、`_M.dat`、`_h_M.dat` | MD5 和字节数等于消息声明的某一组字段（`md5+length/hdlength`、`hdmd5+hdlength`、`origmd5+…`）；或者文件位于精确 locator 且字节数等于声明的 `length`（hd 用 `hdlength`） |
 | wxgf 大图 | 解密后为 `wxgf` | 先满足上一行的同一组规则，再用钉住的 ffmpeg 把每路 HEVC 单帧转成 PNG。容器内若同时有彩色和 8 位 alpha 两路，合成为 RGBA；alpha 全不透明时直接输出彩色图 |
 | 附件 | `msg/file/<月份>/<标题 或 md5.ext>` | MD5 和 `totallen` 等于 appmsg 声明；ZIP 要通过 CRC 校验和解压上限。登记为不可显示的 `attachment_original` |
+| 视频 | `msg/video/<月份>/<stem>.mp4`、`<stem>_raw.mp4`；stem 取 packed_info 字段 4→8 | `.mp4` 的 MD5 和字节数等于 videomsg 的 `md5`+`length`，`_raw.mp4` 等于 `rawmd5`+`rawlength`；两者都证明时取 raw。ffprobe 须为单视频轨 MP4。H.264（yuv420p/yuvj420p）+AAC 直接作为可播放的 `video_original`；其他编码（多为 HEVC）的原件登记为不可播放，再用钉住的 ffmpeg 单线程 bitexact 转成 H.264/AAC 两次，字节一致且时长相符才作为 `video_compatible` 首选播放 |
 | 语音 | 各 `media_N.db` 的 VoiceInfo | 按 `(Name2Id → chat_name_id, svr_id)` 走索引查询，必须恰好命中一行；SILK 包结构合法；用钉住的 `tools/silk-decoder` 解码两次，PCM 必须一致；生成 24 kHz 单声道 16 位 WAV。写入的行与 `importer.py` 的 kind 34 相同 |
 
 V2 解密规则：
@@ -77,7 +78,9 @@ V2 解密规则：
 - 灰度 HEVC 实际是彩色加 alpha 两路，需要分开解码再合成。
 - 附件和语音是旧消息，没有 outbox 任务，所以原来的 media-links 流程处理不到它们。
 - 网页里的语音播放器不在 DOM 中，检查时要 hook play。
+- 视频原来不在这条流程里，网页一直显示“归档未关联视频本体”。视频文件名不是内容 MD5，要从 packed_info 字段 4 的子字段 8 取 stem。本机常见 HEVC，浏览器不能稳定播放，需要转码副本；已有可播放 MP4 的消息不再追加。
+- 视频检查：`check_conversation.py` 只把“首选且可显示的 MP4”算作视频可用；`check_page.cjs` 要求气泡使用该 MP4，并实际播放最近一个视频（静音），要求时钟前进且有画面尺寸。
 
 ## 无法从本机恢复的情况
 
-本机只有缩略图（微信没下载过大图），或者 VoiceInfo 中没有对应行时，如实报告“本机没有”，不要放大缩略图冒充原图，也不要按时长去猜配。
+本机只有缩略图（微信没下载过大图）、`msg/video` 下没有该视频（微信没下载过），或者 VoiceInfo 中没有对应行时，如实报告“本机没有”，不要放大缩略图冒充原图，也不要按时长去猜配。

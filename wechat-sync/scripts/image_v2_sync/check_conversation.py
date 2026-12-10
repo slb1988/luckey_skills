@@ -7,7 +7,8 @@ Layers (each reported separately):
             same server_id, type, create_time and content; archive-only rows are listed (kept by design).
   media     every media item the API lists is fetched over HTTP: full SHA-256, size, and for images a
             full decode with the declared pixels. Attachment-bearing messages without usable media are
-            listed by type with a reason hint (image: whether local V2 variants exist).
+            listed by type with a reason hint (image: whether local V2 variants exist); a video counts only
+            with a preferred, displayable MP4.
 Exit status 1 when any mismatch is found. Prints counts only, never message text.
 """
 import argparse,datetime,hashlib,io,json,sqlite3,sys,urllib.parse,urllib.request
@@ -63,13 +64,15 @@ def main():
             if h not in fetched:
                 try:
                     b=urllib.request.urlopen(base+'/media/'+h,timeout=60).read();ok=hashlib.sha256(b).hexdigest()==h and len(b)==x['size']
+                    if ok and x['format']=='iso_bmff':ok=b[4:8]==b'ftyp'
                     if ok and x['format'] in ('jpeg','png') and x['displayable']:
                         from PIL import Image
                         with Image.open(io.BytesIO(b)) as im:im.load();ok=im.size==(x['width'],x['height'])
                     fetched[h]=ok
                 except Exception:fetched[h]=False
             if not fetched[h]:media_bad.append(dict(server_id=m['server_id'],sha256=h))
-        usable=[x for x in m['media'] if x['displayable'] or x['role'] in ('attachment_original','video_original')] or ([1] if m.get('voice_link') else [])
+        usable=([x for x in m['media'] if x['displayable'] and x['preferred'] and x['format']=='iso_bmff'] if t==43 else
+                [x for x in m['media'] if x['displayable'] or x['role']=='attachment_original']) or ([1] if m.get('voice_link') else [])
         need=t in (3,34,43) or (t==49 and appmsg_type(m['content']) in (6,))
         if need and not usable:
             no_media.setdefault(KINDS.get(t,str(t))+('/file' if t==49 else ''),[]).append(m['server_id'])

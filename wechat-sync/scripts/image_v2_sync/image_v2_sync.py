@@ -18,10 +18,13 @@ V2 is decrypted in memory, plain JPEG/PNG copies are read as is.
                              alpha) -> PNG via pinned ffmpeg, single frame per stream, bounded size
   appmsg_md5_totallen        file attachment at msg/file/<month>/<title or md5.ext> with the declared md5 + totallen
                              (ZIP must pass CRC and an expansion bound); registered non-displayable, attachment_original
+  videomsg_md5_length        video at msg/video/<month>/<stem>.mp4 (md5+length) or <stem>_raw.mp4 (rawmd5+rawlength),
+                             stem from packed_info; video_original. H.264+AAC is displayable as is; otherwise the pinned
+                             ffmpeg transcodes to H.264/AAC twice, both outputs must be byte-identical (video_compatible)
 Only variants with more pixels than the message's current best displayable image are added;
 existing edges, preferred flags and parent receipts are never changed.
 """
-import argparse,ctypes,datetime,hashlib,io,os,re,shutil,stat,sys,time
+import argparse,base64,ctypes,datetime,hashlib,io,math,os,re,shutil,stat,subprocess,sys,tempfile,time
 from pathlib import Path
 from contextlib import closing,ExitStack
 from production_fast_core import ROOT,Ledger,digest,encode,held_locks,path_ok,release_root,require,ro,strict,fsync_dir,RESERVE
@@ -214,12 +217,12 @@ def file_candidates(acct,row):
     if t and not t.startswith('.') and not re.search(r'[/\\:\x00-\x1f\x7f]',t) and len(t.encode())<=255 and t.lower().endswith('.'+x['ext']):names.insert(0,t)
     return x,d,mo,names
 
-def read_file(p,n):
+def read_file(p,n,limit=LIMIT):
     if not os.path.lexists(p):return None
     require(p.parent.resolve(strict=True)==p.parent,'redirected file directory');st=p.lstat()
     if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:return 'unsafe_inode'
     if st.st_size!=n:return 'size_differs'
-    if n>LIMIT:return 'over_single_asset_limit'
+    if n>limit:return 'over_single_asset_limit'
     with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
         fs=os.fstat(f.fileno());require((fs.st_dev,fs.st_ino,fs.st_size)==(st.st_dev,st.st_ino,st.st_size),'file changed');b=f.read(n+1)
     require(len(b)==n,'file changed while reading');return b
@@ -244,6 +247,92 @@ def observe_file(acct,row):
         h=H(b);found.setdefault(h,dict(sha=h,bytes=b,fmt=fmt,meta=dict(width=0,height=0),role='attachment_original',proof=dict(kind='appmsg_md5_totallen',name=name,month=mo,md5=x['md5'])))
     if len(found)>1:return [],notes+['file:multiple_distinct_bodies']
     return list(found.values()),notes
+
+# ---------- video (kind 43): exact msg/video/<month>/<stem>[_raw].mp4 ----------
+VIDEO_LIMIT=512*MIB
+VIDEO_NAMES=(('.mp4','md5','length'),('_raw.mp4','rawmd5','rawlength'))  # later entries win (raw = higher quality)
+def is_video(row):return (row[8]&0xffffffff)==43
+
+def _pb(data):
+    """Bounded protobuf field list [(field, wiretype, value)]."""
+    i=0;out=[]
+    def vi():
+        nonlocal i;v=0
+        for j in range(10):
+            require(i<len(data),'locator truncated');x=data[i];i+=1;require(j<9 or x<=1,'locator overflow');v|=(x&127)<<(j*7)
+            if x<128:return v
+        raise ValueError('locator varint')
+    while i<len(data):
+        f,w=divmod(vi(),8);require(0<f<2**29 and w in (0,1,2,5),'locator field')
+        if w==0:out.append((f,0,vi()));continue
+        n=vi() if w==2 else 8 if w==1 else 4;require(n<=len(data)-i,'locator length');out.append((f,w,data[i:i+n]));i+=n
+    return out
+
+def video_stem(raw):
+    """packed_info field 4 -> field 8: the 32-hex stem WeChat uses for msg/video/<month>/<stem>.mp4."""
+    obj=strict(raw)['packed_info_data'];require(type(obj) is dict and obj.get('encoding')=='base64' and len(obj['data'])<=65536,'video locator encoding')
+    vals=[v for f,w,sub in _pb(base64.b64decode(obj['data'],validate=True)) if f==4 and w==2 for k,ww,v in _pb(sub) if k==8 and ww==2]
+    require(len(vals)==1 and re.fullmatch(rb'[0-9a-f]{32}',vals[0]),'video locator not unique');return vals[0].decode()
+
+def video_decl(row):
+    v=row[9] or '';i=v.find('<');require(0<=i<256 and len(v)<=1024**2 and '<!DOCTYPE' not in v.upper() and '<!ENTITY' not in v.upper(),'video XML envelope')
+    try:x=ET.fromstring(v[i:])
+    except ET.ParseError:raise ValueError('video XML')
+    a=[x] if x.tag=='videomsg' else x.findall('videomsg') if x.tag=='msg' else []
+    require(len(a)==1,'video declaration is ambiguous');return {k.lower():w for k,w in a[0].attrib.items()}
+
+def video_dir(acct,row):return acct/'msg'/'video'/datetime.datetime.fromtimestamp(row[7]).strftime('%Y-%m')
+
+def probe_video(path,tools):
+    p=subprocess.run([tools['ffprobe'],'-v','error','-show_entries','format=format_name,duration:stream=codec_type,codec_name,pix_fmt,width,height:stream_disposition=attached_pic','-of','json',str(path)],capture_output=True,timeout=300)
+    require(p.returncode==0,'video probe refused');j=strict(p.stdout.decode());fmt=j.get('format') or {};ss=j.get('streams') or []
+    v=[s for s in ss if s.get('codec_type')=='video' and not (s.get('disposition') or {}).get('attached_pic')];au=[s for s in ss if s.get('codec_type')=='audio']
+    try:d=float(fmt.get('duration','0'))
+    except ValueError:d=0
+    require('mp4' in fmt.get('format_name','').split(',') and len(v)==1 and len(au)<=1 and math.isfinite(d) and 0<d<=6*3600,'not a single-track MP4 video')
+    w,h=v[0].get('width'),v[0].get('height');require(type(w) is int and type(h) is int and 0<w*h<=8192*8192,'video geometry')
+    ok=v[0].get('codec_name')=='h264' and v[0].get('pix_fmt') in ('yuv420p','yuvj420p') and all(s.get('codec_name')=='aac' for s in au)
+    return dict(width=w,height=h,duration=round(d,6),video_codec=v[0].get('codec_name'),pix_fmt=v[0].get('pix_fmt'),audio_codec=au[0].get('codec_name') if au else None,browser_codec_compatible=ok)
+
+def transcode(src,tools,meta):
+    """Pinned ffmpeg -> H.264/AAC MP4, single-threaded and bitexact; run twice, outputs must be identical."""
+    outs=[]
+    for _ in (1,2):
+        with tempfile.TemporaryDirectory(prefix='video-',dir=ROOT/'collector/work/tmp') as d:
+            o=Path(d)/'out.mp4'
+            p=subprocess.run([tools['ffmpeg'],'-nostdin','-v','error','-threads','1','-i',str(src),'-map','0:V:0','-map','0:a:0?','-map_metadata','-1','-map_chapters','-1',
+                              '-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p','-x264-params','threads=1','-threads','1',
+                              '-c:a','aac','-b:a','128k','-movflags','+faststart','-fflags','+bitexact','-flags:v','+bitexact','-flags:a','+bitexact','-f','mp4',str(o)],capture_output=True,timeout=3600)
+            require(p.returncode==0 and o.is_file() and 0<o.stat().st_size<=VIDEO_LIMIT,'video transcode refused')
+            if not outs:cm=probe_video(o,tools)
+            outs.append(o.read_bytes())
+    require(outs[0]==outs[1],'non-deterministic transcode')
+    require(cm['browser_codec_compatible'] and cm['pix_fmt']=='yuv420p' and abs(cm['duration']-meta['duration'])<=0.5+0.02*meta['duration'],'transcode result')
+    return outs[0],cm
+
+def observe_video(acct,row,tools):
+    kv=video_decl(row);st_name=video_stem(row[11]);d=video_dir(acct,row);found=[];notes=[]
+    for suffix,mf,lf in VIDEO_NAMES:
+        md,n=kv.get(mf,'').lower(),kv.get(lf,'')
+        if not (re.fullmatch('[0-9a-f]{32}',md) and re.fullmatch('[0-9]{1,12}',n) and int(n)>0):continue
+        b=read_file(d/(st_name+suffix),int(n),VIDEO_LIMIT)
+        if b is None:continue
+        if isinstance(b,str):notes.append('video'+suffix+':'+b);continue
+        if hashlib.md5(b).hexdigest()!=md:notes.append('video'+suffix+':md5_differs');continue
+        found.append((suffix,mf,lf,b))
+    if not found:return [],notes
+    suffix,mf,lf,b=found[-1]
+    proof=dict(kind='videomsg_md5_length',name=st_name+suffix,month=d.name,md5_field=mf,length_field=lf,source_sha=H(b))
+    with tempfile.TemporaryDirectory(prefix='video-',dir=ROOT/'collector/work/tmp') as tdir:
+        src=Path(tdir)/'in.mp4';src.write_bytes(b)
+        try:meta=probe_video(src,tools)
+        except ValueError as ex:return [],notes+['video:'+str(ex).split(':',1)[-1].strip()[:60]]
+        orig=dict(sha=H(b),bytes=b,fmt='iso_bmff',meta=dict(width=meta['width'],height=meta['height']),valid=dict(meta,method=KIND),role='video_original',disp=int(meta['browser_codec_compatible']),proof=proof)
+        if orig['disp']:return [orig],notes
+        try:c,cm=transcode(src,tools,meta)
+        except (ValueError,subprocess.TimeoutExpired) as ex:return [orig],notes+['video:'+str(ex).split(':',1)[-1].strip()[:60]]
+    comp=dict(sha=H(c),bytes=c,fmt='iso_bmff',meta=dict(width=cm['width'],height=cm['height']),valid=dict(cm,method=KIND,original_sha256=orig['sha']),role='video_compatible',disp=1,proof=dict(proof,kind='videomsg_md5_length_transcoded'))
+    return [orig,comp],notes
 
 # ---------- voice (VoiceInfo BLOB in media_N.db; same contract as importer.py kind 34) ----------
 SKILL_SCRIPTS=Path('/Users/sun/.violoop/skills/wechat-sync/scripts')
@@ -351,10 +440,10 @@ def project(base,row,item,assets):
 def targets(t,scope):
     if scope.startswith('conversation:'):
         conv=scope.split(':',1)[1];require(re.fullmatch(r'[A-Za-z0-9_@.\-]{1,96}',conv) is not None,'conversation id')
-        return [tuple(r) for r in t.execute('select source,generation,table_name,local_id,conversation,server_id from messages where conversation=? and deleted=0 and (message_type in (3,34) or (message_type&4294967295)=49) order by create_time,local_id',(conv,))]
+        return [tuple(r) for r in t.execute('select source,generation,table_name,local_id,conversation,server_id from messages where conversation=? and deleted=0 and (message_type in (3,34,43) or (message_type&4294967295) in (43,49)) order by create_time,local_id',(conv,))]
     require(scope=='pending','scope must be pending or conversation:<id>')
     out=[]
-    for ident, in t.execute("select identity from production_outbox where (kind&4294967295) in (3,34,49) and state='waiting_authorization' and receipt is null order by rowid"):
+    for ident, in t.execute("select identity from production_outbox where (kind&4294967295) in (3,34,43,49) and state='waiting_authorization' and receipt is null order by rowid"):
         pk=strict(ident);r=t.execute('select source,generation,table_name,local_id,conversation,server_id from messages where '+WHERE,pk).fetchone()
         if r:out.append(tuple(r))
     return out
@@ -381,24 +470,29 @@ def plan(evidence,scope):
             pk=list(pk4[:4])
             try:row,n,ident=current_any(s,t,pk,pk4[4],str(pk4[5]))
             except ValueError as ex:skipped.append(dict(pk=pk,reason='identity:'+str(ex)[:80]));continue
-            image=row[8]==3;voice=row[8]==34
-            if not image and not voice and not is_file(row):continue
+            image=row[8]==3;voice=row[8]==34;video=is_video(row)
+            if not image and not voice and not video and not is_file(row):continue
             if voice and shards is None:shards=VoiceShards(acct)
             legacy=m.execute('select source,generation,table_name,local_id from messages where conversation=? and server_id=?',(row[5],row[4])).fetchall()
             if legacy not in ([],[tuple(pk)]):skipped.append(dict(pk=pk,reason='ambiguous_media_identity'));continue
             base=idx.scope(m,pk);par=parent_any(t,m,ident,row[8])
-            try:found,notes=observe(acct,keys,row,n,tools) if image else observe_voice(shards,row) if voice else observe_file(acct,row)
+            try:found,notes=observe(acct,keys,row,n,tools) if image else observe_voice(shards,row) if voice else observe_video(acct,row,tools) if video else observe_file(acct,row)
             except ValueError as ex:skipped.append(dict(pk=pk,reason='locator:'+str(ex)[:80]));continue
             linked={e[4] for e in base['message_media']}
             oldpx=max((a[4]*a[5] for a in base['media_assets'] if a[6] and a[2] in ('jpeg','png','gif','webp') and a[4]>0 and a[5]>0),default=0)
-            adds=[v for v in found if v['sha'] not in linked and v['meta']['width']*v['meta']['height']>oldpx] if image else ([] if base['message_media'] or base['voice_links'] else found) if voice else ([] if any(e[5]=='attachment_original' for e in base['message_media']) else [v for v in found if v['sha'] not in linked])
+            playable=any(a[6] and a[2]=='iso_bmff' for a in base['media_assets'])
+            if image:adds=[v for v in found if v['sha'] not in linked and v['meta']['width']*v['meta']['height']>oldpx]
+            elif voice:adds=[] if base['message_media'] or base['voice_links'] else found
+            elif video:adds=[] if playable else [v for v in found if v['sha'] not in linked]
+            else:adds=[] if any(e[5]=='attachment_original' for e in base['message_media']) else [v for v in found if v['sha'] not in linked]
             if not adds:skipped.append(dict(pk=pk,reason='no_gain' if found else 'no_proven_variant',notes=notes));continue
             for v in adds:
                 if v['sha'] in assets:continue
                 reg=m.execute('select * from media_assets where sha256=?',(v['sha'],)).fetchone()
                 if reg is not None:
-                    require(reg[2]==v['fmt'] and reg[3]==len(v['bytes']) and (reg[4],reg[5])==(v['meta']['width'],v['meta']['height']) and reg[6]==int(image or v['role']=='voice_exact'),'registered asset conflict')
+                    require(reg[2]==v['fmt'] and reg[3]==len(v['bytes']) and (reg[4],reg[5])==(v['meta']['width'],v['meta']['height']) and reg[6]==v.get('disp',int(image or v['role']=='voice_exact')),'registered asset conflict')
                     a=dict(sha=reg[0],path=reg[1],fmt=reg[2],n=reg[3],w=reg[4],h=reg[5],validation_json=reg[7],existing=True,disp=reg[6])
+                elif video:a=dict(sha=v['sha'],path='media/'+v['sha']+'.mp4',fmt='iso_bmff',n=len(v['bytes']),w=v['meta']['width'],h=v['meta']['height'],validation_json=encode(v['valid']),existing=False,disp=v['disp'])
                 elif voice:a=dict(sha=v['sha'],path='media/'+v['sha']+'.'+v['fmt'],fmt=v['fmt'],n=len(v['bytes']),w=0,h=0,validation_json=encode(v['valid']),existing=False,disp=int(v['role']=='voice_exact'))
                 elif not image:a=dict(sha=v['sha'],path='media/'+v['sha']+'.'+FILE_EXT[v['fmt']],fmt=v['fmt'],n=len(v['bytes']),w=0,h=0,validation_json='{}',existing=False,disp=0)
                 else:a=dict(sha=v['sha'],path='media/'+v['sha']+'.'+{'jpeg':'jpg'}.get(v['fmt'],v['fmt']),fmt=v['fmt'],n=len(v['bytes']),w=v['meta']['width'],h=v['meta']['height'],validation_json=encode(dict(v['meta'],method=KIND)),existing=False,disp=1)
@@ -406,7 +500,7 @@ def plan(evidence,scope):
                 if not o.exists():write_new(o,v['bytes'])
             oldpref=any(e[7] for e in base['message_media']);best=max(adds,key=lambda v:(v['meta']['width']*v['meta']['height'],v['role']!='thumbnail',v['sha']))
             item=dict(identity=ident,kind=row[8],parent=par,before=digest(base),had_snapshot=bool(base['messages']),old_max_pixels=oldpx,
-                      adds=[dict(sha=v['sha'],role=v['role'],preferred=int(image and not oldpref and v is best) if not voice else int(v['role']=='voice_exact'),proof=v['proof']) for v in adds])
+                      adds=[dict(sha=v['sha'],role=v['role'],preferred=v['disp'] if video else int(v['role']=='voice_exact') if voice else int(image and not oldpref and v is best),proof=v['proof']) for v in adds])
             if voice:
                 link,_,_=voice_rows(row,item['adds'],assets)
                 for v in item['adds']:v['evidence']=encode(link['evidence'])
@@ -438,6 +532,15 @@ def reprove(acct,keys,tools,row,n,it,assets,E,shards=None):
         p=by['voice_original']['proof'];require((name,cid,H(blob))==(p['shard'],p['chat_name_id'],p['blob_sha'])==(p['shard'],p['chat_name_id'],by['voice_original']['sha']),'voice proof drift')
         wav,meta=silk_to_wav(blob);require(H(wav)==by['voice_exact']['sha'],'voice decode does not reproduce')
         for v in it['adds']:require(read_bytes(E/'objects'/v['sha'],assets[v['sha']]['n'])==(blob if v['role']=='voice_original' else wav),'frozen object differs')
+        return
+    if is_video(row):
+        kv=video_decl(row);st_name=video_stem(row[11]);d=video_dir(acct,row);ps={encode({k:v['proof'][k] for k in ('name','month','md5_field','length_field','source_sha')}) for v in it['adds']}
+        require(len(ps)==1,'video proof set');p=it['adds'][0]['proof'];sx={s:(mf,lf) for s,mf,lf in VIDEO_NAMES}
+        require(p['month']==d.name and p['name'] in {st_name+s for s in sx} and sx[p['name'][len(st_name):]]==(p['md5_field'],p['length_field']),'video locator mismatch')
+        b=read_file(d/p['name'],int(kv.get(p['length_field'],'0') or 0),VIDEO_LIMIT)
+        require(isinstance(b,bytes) and H(b)==p['source_sha'] and hashlib.md5(b).hexdigest()==kv.get(p['md5_field'],'').lower(),'exact local video changed')
+        for v in it['adds']:
+            o=read_bytes(E/'objects'/v['sha'],assets[v['sha']]['n']);require(H(o)==v['sha'] and (v['role']!='video_original' or o==b),'frozen object differs')
         return
     if row[8]!=3:
         x,d,mo,names=file_candidates(acct,row);(v,)=it['adds'];p=v['proof'];require(p['name'] in names and p['month']==mo,'file locator mismatch')

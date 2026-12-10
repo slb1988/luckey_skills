@@ -26,7 +26,7 @@ description: "在 macOS 上同步、搜索、查询及限定导出用户本地�
 
 ## 同步消息连同图片、大图、附件、语音（默认流程）
 
-用户要求同步消息和图片、视频、附件时，先读 [本地媒体同步](references/local-media-sync.md)，用 `scripts/image_v2_sync/sync_all.py` 串行完成采集、发布、媒体和检查；`--check <会话ID>` 会对比源、正式库、API 和真实浏览器页面，有 problems 就继续定位、修复，直到两层检查都通过。不要让用户逐张“另存为”。图片大图会在内存中解密 V2，需要先证明再写入；附件按 appmsg 的 MD5 和 totallen 证明；语音取 VoiceInfo 精确行并解码两次比对。这条流程只追加，不改旧边或旧回执。
+用户要求同步消息和图片、视频、附件时，先读 [本地媒体同步](references/local-media-sync.md)，用 `scripts/image_v2_sync/sync_all.py` 串行完成采集、发布、媒体和检查；`--check <会话ID>` 会对比源、正式库、API 和真实浏览器页面，有 problems 就继续定位、修复，直到两层检查都通过。不要让用户逐张“另存为”。图片大图会在内存中解密 V2，需要先证明再写入；附件按 appmsg 的 MD5 和 totallen 证明；语音取 VoiceInfo 精确行并解码两次比对；视频按 videomsg 的 MD5 和字节数证明，HEVC 再确定性转码成 H.264 两次比对。这条流程只追加，不改旧边或旧回执。
 
 可复用脚本只放在 `scripts/image_v2_sync/` 并持续更新；validation 目录只存运行证据。生产执行的是 `/Volumes/Data/wechat-sync/image_v2_sync.py` 的钉住副本，修改后必须用同目录 `release.py` 走 witnessed upgrade（format 5 只允许这一个文件变化）。上文“新媒体只按已批准清单”的限制，对这条已登记流程指的是它的证明规则和发布路径。
 

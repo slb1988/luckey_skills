@@ -27,8 +27,8 @@ async function api(){const all=[];let before=null;for(;;){const q=new URLSearchP
  // Load the whole history by scrolling to the top until the timeline reports its end.
  for(let i=0;i<400;i++){const st=await ev(`(()=>{const s=document.querySelector('section.timeline');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return [document.querySelector('.history')?.dataset.state,document.querySelectorAll('article[data-ordinal]').length]})()`);
   if(st[1]>=msgs.length&&st[0]!=='loading')break;await wait(150);}
- const dom=await ev(`(()=>[...document.querySelectorAll('article[data-ordinal]')].map(a=>({o:a.dataset.ordinal,kind:a.dataset.kind,text:a.querySelector(':scope .bubble.text')?.textContent??null,img:a.querySelector('img[alt="聊天图片"]')?new URL(a.querySelector('img[alt="聊天图片"]').src).pathname:null,hd:!!a.querySelector('.badge'),voice:a.querySelector('[data-voice-status]')?.dataset.voiceStatus??null,dl:[...a.querySelectorAll('a[download]')].map(x=>new URL(x.href).pathname),reason:[...a.querySelectorAll('[data-media-reason]')].map(x=>x.dataset.mediaReason)})))()`);
- const r={conversation:conv,api_messages:msgs.length,rendered:dom.length,problems:[],images:{checked:0,decoded_ok:0,hd_badges:0},voice:{mapped:0,unmapped:0,played:null},files:{download_links:0},text:{checked:0,mismatch:0},media_reasons:{}};
+ const dom=await ev(`(()=>[...document.querySelectorAll('article[data-ordinal]')].map(a=>({o:a.dataset.ordinal,kind:a.dataset.kind,text:a.querySelector(':scope .bubble.text')?.textContent??null,img:a.querySelector('img[alt="聊天图片"]')?new URL(a.querySelector('img[alt="聊天图片"]').src).pathname:null,hd:!!a.querySelector('.badge'),voice:a.querySelector('[data-voice-status]')?.dataset.voiceStatus??null,dl:[...a.querySelectorAll('a[download]')].map(x=>new URL(x.href).pathname),video:a.querySelector('video')?new URL(a.querySelector('video').src).pathname:null,reason:[...a.querySelectorAll('[data-media-reason]')].map(x=>x.dataset.mediaReason)})))()`);
+ const r={conversation:conv,api_messages:msgs.length,rendered:dom.length,problems:[],images:{checked:0,decoded_ok:0,hd_badges:0},voice:{mapped:0,unmapped:0,played:null},video:{checked:0,played:null},files:{download_links:0},text:{checked:0,mismatch:0},media_reasons:{}};
  const seen=new Set();for(const d of dom){if(seen.has(d.o))r.problems.push('duplicate bubble '+d.o);seen.add(d.o);}
  const missing=msgs.filter(m=>!seen.has(String(m.ordinal))).map(m=>m.server_id);if(missing.length)r.problems.push(missing.length+' API messages not rendered');r.missing=missing.slice(0,20);
  for(const d of dom){const m=by.get(d.o);if(!m){r.problems.push('bubble without API message '+d.o);continue;}
@@ -40,6 +40,8 @@ async function api(){const all=[];let before=null;for(;;){const q=new URLSearchP
    if(p.full.sha256!==p.preview.sha256&&p.full.role!=='thumbnail'){if(d.hd)r.images.hd_badges++;else r.problems.push('HD badge missing '+m.server_id);}
    r.images.checked++;const px=await ev(`(async()=>{const a=document.querySelector('article[data-ordinal="${d.o}"] img[alt="聊天图片"]');a.scrollIntoView();await a.decode();return [a.naturalWidth,a.naturalHeight]})()`);
    if(px[0]===p.preview.width&&px[1]===p.preview.height)r.images.decoded_ok++;else r.problems.push('preview pixels differ '+m.server_id);}
+  if(Number(m.message_type)===43){const best=m.media.find(a=>a.format==='iso_bmff'&&a.preferred&&a.displayable);
+   if(best){r.video.checked++;if(d.video!=='/media/'+best.sha256)r.problems.push('video bubble does not use the preferred MP4 '+m.server_id);}}
   if(d.voice==='mapped')r.voice.mapped++;else if(d.voice==='unmapped'){r.voice.unmapped++;r.problems.push('voice not playable '+m.server_id);}
   if(d.dl.length)r.files.download_links++;}
  // Lightbox: open the largest HD image and require the full version decoded at its pixels.
@@ -54,6 +56,12 @@ async function api(){const all=[];let before=null;for(;;){const q=new URLSearchP
    let best=0,ended=false,dur=0;for(let i=0;i<150;i++){states.add(s.dataset.playback);const a=seen[0];if(a){best=Math.max(best,a.currentTime);ended=ended||a.ended;dur=a.duration||dur;if(a.ended||best>1)break;}await new Promise(r=>setTimeout(r,100));}
    HTMLMediaElement.prototype.play=orig;return {states:[...states],advanced_s:+best.toFixed(2),ended,duration_s:+(+dur||0).toFixed(2),status:s.querySelector('.status')?.textContent??''}})()`);
   if(!(r.voice.played.advanced_s>0||r.voice.played.ended)||!r.voice.played.states.includes('playing'))r.problems.push('voice did not play');}
+ // Video: play the most recent mapped video, require decoded frames and the media clock to advance.
+ const vd=[...dom].reverse().find(d=>d.video);
+ if(vd){r.video.played=await ev(`(async()=>{const v=document.querySelector('article[data-ordinal="${vd.o}"] video');v.scrollIntoView();v.muted=true;v.preload='auto';
+   try{await v.play()}catch(e){return {error:String(e).slice(0,80)}}let t=0;for(let i=0;i<100;i++){t=Math.max(t,v.currentTime);if(v.ended||t>0.5)break;await new Promise(r=>setTimeout(r,100));}
+   v.pause();return {advanced_s:+t.toFixed(2),ended:v.ended,width:v.videoWidth,height:v.videoHeight,duration_s:+(+v.duration||0).toFixed(2)}})()`);
+  if(r.video.played.error||!(r.video.played.advanced_s>0||r.video.played.ended)||!r.video.played.width)r.problems.push('video did not play');}
  if(out)fs.writeFileSync(out,JSON.stringify(r,null,1)+'\n',{mode:0o600});
  console.log(JSON.stringify({...r,missing:undefined}));process.exitCode=r.problems.length?1:0;
 })().catch(e=>{console.log('page-check-failed: '+e.message);process.exitCode=2;}).finally(async()=>{await cmd('Browser.close').catch(()=>{});for(let i=0;i<30&&!dead;i++)await wait(100);if(!dead)chrome.kill('SIGTERM');fs.rmSync(profile,{recursive:true,force:true,maxRetries:3});});

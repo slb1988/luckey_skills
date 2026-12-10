@@ -81,6 +81,40 @@ class T(unittest.TestCase):
             i=zz.find(b'hello');zz[i]^=1;(d/'g.zip').write_bytes(zz)
             f,notes=M.observe_file(acct,row(md5=hashlib.md5(zz).hexdigest(),n=len(zz),title='g.zip',ext='zip'));self.assertEqual(f,[]);self.assertIn('file:zip_invalid',notes)
             self.assertFalse(M.is_file((None,)*8+(49,'<msg><appmsg><type>5</type></appmsg></msg>')))
+    def test_video(self):
+        import subprocess,json as _j,base64 as _b
+        def mp4(path,vcodec,extra=()):
+            r=subprocess.run(['/opt/homebrew/bin/ffmpeg','-v','error','-f','lavfi','-i','testsrc=size=98x66:rate=10:duration=1','-f','lavfi','-i','sine=duration=1',
+                              '-c:v',vcodec,*extra,'-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',str(path)],capture_output=True);assert r.returncode==0,r.stderr;return path.read_bytes()
+        def packed(st):
+            inner=b'\x42\x20'+st.encode();body=b'\x08\x19\x10\x02\x22'+bytes([len(inner)])+inner+b'\x58\x00'
+            return _j.dumps({'packed_info_data':{'encoding':'base64','data':_b.b64encode(body).decode()}})
+        st='0123456789abcdef0123456789abcdef'
+        self.assertEqual(M.video_stem(packed(st)),st)
+        with self.assertRaises(ValueError):M.video_stem(packed('X'*32))
+        with self.assertRaises(ValueError):M.video_stem(_j.dumps({'packed_info_data':{'encoding':'base64','data':_b.b64encode(b'\x22\x05\x42\x20').decode()}}))  # truncated
+        with tempfile.TemporaryDirectory(dir='/Volumes/Data/wechat-sync/collector/work/tmp') as tmp:
+            acct=Path(tmp);ts=1790000000;mo=__import__('datetime').datetime.fromtimestamp(ts).strftime('%Y-%m');d=acct/'msg'/'video'/mo;d.mkdir(parents=True)
+            h264=mp4(d/(st+'.mp4'),'libx264');hevc=mp4(acct/'h.mp4','libx265',('-x265-params','log-level=none'))
+            def row(attrs):
+                x='<msg><videomsg '+' '.join(f'{k}="{v}"' for k,v in attrs.items())+' /></msg>'
+                return (None,)*7+(ts,43,x,None,packed(st))
+            ok={'md5':hashlib.md5(h264).hexdigest(),'length':str(len(h264))}
+            f,notes=M.observe_video(acct,row(ok),M.TOOLS_STR)
+            self.assertEqual([(v['role'],v['disp'],v['fmt']) for v in f],[('video_original',1,'iso_bmff')]);self.assertEqual(f[0]['proof']['kind'],'videomsg_md5_length')
+            self.assertEqual((f[0]['meta']['width'],f[0]['meta']['height']),(98,66))
+            f,notes=M.observe_video(acct,row(dict(ok,md5='0'*32)),M.TOOLS_STR);self.assertEqual(f,[]);self.assertIn('video.mp4:md5_differs',notes)
+            f,notes=M.observe_video(acct,row(dict(ok,length=str(len(h264)+1))),M.TOOLS_STR);self.assertEqual(f,[]);self.assertIn('video.mp4:size_differs',notes)
+            f,notes=M.observe_video(acct,row({}),M.TOOLS_STR);self.assertEqual((f,notes),([],[]))  # nothing declared -> nothing admitted
+            os.link(d/(st+'.mp4'),acct/'other.mp4');f,notes=M.observe_video(acct,row(ok),M.TOOLS_STR);self.assertEqual(f,[]);self.assertIn('video.mp4:unsafe_inode',notes);os.unlink(acct/'other.mp4')
+            (d/(st+'.mp4')).write_bytes(b'\x00\x00\x00\x18ftypmp42'+b'\x00'*(len(h264)-12));bad={'md5':hashlib.md5((d/(st+'.mp4')).read_bytes()).hexdigest(),'length':str(len(h264))}
+            f,notes=M.observe_video(acct,row(bad),M.TOOLS_STR);self.assertEqual(f,[]);self.assertTrue(any(n.startswith('video:') for n in notes))  # declared but not a decodable video
+            (d/(st+'_raw.mp4')).write_bytes(hevc);(d/(st+'.mp4')).write_bytes(h264)
+            f,notes=M.observe_video(acct,row(dict(ok,rawmd5=hashlib.md5(hevc).hexdigest(),rawlength=str(len(hevc)))),M.TOOLS_STR)  # raw wins; HEVC gets a compatible copy
+            self.assertEqual([(v['role'],v['disp']) for v in f],[('video_original',0),('video_compatible',1)]);self.assertEqual(f[0]['proof']['name'],st+'_raw.mp4')
+            self.assertEqual(f[1]['valid']['video_codec'],'h264');self.assertEqual(f[1]['valid']['original_sha256'],f[0]['sha']);self.assertEqual((f[1]['meta']['width'],f[1]['meta']['height']),(98,66))
+            g,_=M.observe_video(acct,row(dict(ok,rawmd5=hashlib.md5(hevc).hexdigest(),rawlength=str(len(hevc)))),M.TOOLS_STR);self.assertEqual(g[1]['sha'],f[1]['sha'])  # reproducible
+            self.assertTrue(M.is_video((None,)*8+(43,)));self.assertFalse(M.is_video((None,)*8+(3,)))
     def test_silk_structure(self):
         pk=lambda b:len(b).to_bytes(2,'little')+b
         ok=b'\x02#!SILK_V3'+pk(b'\n'*10)+pk(b'x'*30)+(-1).to_bytes(2,'little',signed=True)

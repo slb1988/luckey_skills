@@ -47,10 +47,20 @@ def bound():
     require(cfg['output']==profile['source']==str(path_ok(SOURCE)) and a.resolve(strict=True)==a and a.name=='db_storage' and a.parent.name==profile['account'],'account/source/profile mismatch')
     return a
 
+def idle_collector(st):
+    """Stopped cleanly, or a stale 'error' left by a crashed worker (no live worker, lock free). Ledger state is
+    checked separately by assert_current; a torn collector PREPARE needs production_deploy.py recover first."""
+    if st.get('initialized') is not True or st.get('running') is not False or cli.running(cli.HOME):return False
+    if st.get('state')=='stopped' and not st.get('errors'):return True
+    if st.get('state')=='error':
+        with (OUT/'stale-collector-error.json').open('w') as f:print(encode(dict(errors=st.get('errors'),pid=st.get('pid'),instance=st.get('instance'))),file=f)
+        return True
+    return False
+
 def preflight():
     a=bound()
     st=cli.get_status()
-    require(st.get('initialized') is True and st.get('running') is False and st.get('state')=='stopped' and not st.get('errors'),'collector not stopped cleanly')
+    require(idle_collector(st),'collector not stopped cleanly')
     with held_locks([ROOT/'runtime/update.lock',WORKER]),contextlib.ExitStack() as stack:
         check_idle(LEDGERS)
         require(read_json(path_ok(ROOT/'runtime/fast-active.json'))==read_json(LEDGERS/'lifecycle.json'),'fast marker mismatch')
@@ -95,7 +105,7 @@ def safe_error(exc):
 
 def collect():
     old=cli.get_status()
-    require(old.get('initialized') is True and old.get('running') is False and old.get('state')=='stopped' and not old.get('errors'),'worker not idle')
+    require(idle_collector(old),'worker not idle')
     require(not cli._children and not (WORKER.parent/'stop.request').exists(),'existing worker lifecycle request')
     started=time.time();child=None;instance=None;last=started;polls=stable=0
     def alarm(*args):raise RuntimeError('collector startup timed out')
@@ -191,6 +201,20 @@ def tool(label,argv,timeout=7200):
     stage(label,rc=rc,**{k:v for k,v in last.items() if k in ('state','items','adds_by_proof','skipped','completed_this_run','files_placed','committed','total','files_verified','problems','messages','media')})
     return rc,last
 
+def resume_media():
+    """A media publish interrupted earlier leaves runtime saga bound to its plan SHA: finish that exact plan first."""
+    import hashlib
+    saga=LEDGERS/'media-saga.json'
+    if not saga.exists():return None
+    want=read_json(saga).get('manifest_sha')
+    found=[d for d in (ROOT/'validation').iterdir() if d.is_dir() and ('-media-' in d.name or d.name.startswith('image-v2-run-')) and (d/'plan.json').is_file() and hashlib.sha256((d/'plan.json').read_bytes()).hexdigest()==want]
+    require(len(found)==1,'pending media saga is not from an image_v2_sync plan; inspect manually, do not delete it')
+    entry=[str(PYBIN),'-B',str(ROOT/'image_v2_sync.py')]
+    rc,pub=tool('media_resume',entry+['publish','--evidence',str(found[0]),'--recover']);require(rc==0 and pub.get('state') in ('committed','already_committed'),'media resume refused')
+    rc,ver=tool('media_resume_verify',entry+['verify','--evidence',str(found[0])]);require(rc==0 and ver.get('state')=='verified','media resume verify failed')
+    require(not saga.exists(),'saga still pending after resume')
+    return str(found[0].relative_to(ROOT))
+
 def run_media():
     E=Path(tempfile.mkdtemp(prefix=OUT.name+'-media-',dir=ROOT/'validation'))
     entry=[str(PYBIN),'-B',str(ROOT/'image_v2_sync.py')]
@@ -214,6 +238,10 @@ def main():
     require(OUT.parent==ROOT/'validation' and OUT.name.startswith('sync-'),'wrong evidence directory')
     require(A.media_scope in ('pending','none') or A.media_scope.startswith('conversation:'),'media scope')
     require(not any((OUT/n).exists() for n in ('stages.jsonl','result.json','publish.log','idempotence.log')),'existing run')
+    resumed=resume_media()
+    if resumed:stage('media_resumed',evidence=resumed)
+    # Results a crashed earlier run collected but never published: publish them first (guarded entry; no-op otherwise).
+    pre,_=publish('pending_publish')
     before=preflight();stage('preflight',**brief(before))
     if A.no_collect:high,caught,polls=before['high'],None,0;stage('collect_skipped')
     else:high,caught,polls=collect();audit_stop(before,high)

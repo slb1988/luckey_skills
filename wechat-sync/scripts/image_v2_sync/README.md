@@ -5,7 +5,7 @@
 | 文件 | 用途 |
 |---|---|
 | `sync_all.py` | 一次同步的入口：采集 → 停止 → 发布 → 幂等 → 媒体 → 检查 |
-| `image_v2_sync.py` | 生产媒体模块的源码，覆盖图片/大图（V2 内存解密）、附件和语音。生产执行的是 `/Volumes/Data/wechat-sync/` 下的钉住副本 |
+| `image_v2_sync.py` | 生产媒体模块的源码，覆盖图片/大图（V2 内存解密）、附件、语音和视频。生产执行的是 `/Volumes/Data/wechat-sync/` 下的钉住副本 |
 | `release.py` | 把这里的模块用 witnessed upgrade 发布到生产（format 5，只允许这一个文件变化） |
 | `test_image_v2_sync.py` | 合成测试，覆盖接受和拒绝两类用例；改模块后必须跑 |
 | `dry_plan.py` | 对真实数据做只读 plan 演练，只在进程内伪造登记 |
