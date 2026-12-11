@@ -12,6 +12,8 @@ verify   read-only: committed prefix and scope projections.
 Proofs (nothing else is admitted). Files: exact _t/.dat/_h.dat and _t_M/_M/_h_M.dat of the message stem;
 V2 is decrypted in memory, plain JPEG/PNG copies are read as is.
   thumbnail                  pixels == declared cdnthumbwidth/height (and cdnthumblength)
+  thumbnail_length           exact thumbnail locator, bytes == declared non-zero cdnthumblength, pixels have the
+                             declared cdnthumbwidth:height shape (|w*H-h*W| <= max(W,H,w,h)); WeChat stores scaled thumbs
   declared                   MD5 + byte length == a declared md5/length field pair
   locator_length             exact locator file with exactly the declared length (normal) / hdlength (hd)
   *_container                same two rules applied to a decrypted wxgf; HEVC (colour, or colour + 8-bit
@@ -153,6 +155,14 @@ def large_proof(kv,role,md,n):
     if kv.get(lf,'')==str(n) and n>0:return dict(kind='locator_length',length_field=lf)
     return None
 
+def thumb_length_aspect(kv,meta,n):
+    """Declared cdnthumblength == n exactly (non-zero) and pixels have the declared shape within one pixel of rounding
+    (at the larger of the two scales: WeChat stores both down- and up-scaled thumbs). 0x0 declarations have no shape: refused."""
+    L,W,Hd=(str(kv.get(k) or '') for k in ('cdnthumblength','cdnthumbwidth','cdnthumbheight'))
+    if not (L.isascii() and W.isascii() and Hd.isascii() and L.isdigit() and W.isdigit() and Hd.isdigit()):return False
+    L,W,Hd=int(L),int(W),int(Hd);w,h=meta['width'],meta['height']
+    return L>0 and L==n and W>0 and Hd>0 and w>0 and h>0 and abs(w*Hd-h*W)<=max(W,Hd,w,h)  # one pixel at the larger image's scale
+
 def prove(kv,role,plain,tools):
     """Return (bytes, fmt, meta, proof) for a displayable proven image, or (None, reason)."""
     if plain[:4]==b'wxgf':
@@ -170,7 +180,11 @@ def prove(kv,role,plain,tools):
     md,n=hashlib.md5(plain).hexdigest(),len(plain)
     if role=='thumbnail':
         ok=(str(meta['width']),str(meta['height']))==(kv.get('cdnthumbwidth'),kv.get('cdnthumbheight')) and kv.get('cdnthumblength','0') in ('','0',str(n))
-        return ((plain,fmt,meta,dict(kind='thumbnail',variant=role)),None) if ok else (None,'thumbnail_pixels_not_declared')
+        if ok:return (plain,fmt,meta,dict(kind='thumbnail',variant=role)),None
+        # WeChat often stores the CDN thumbnail at other pixels than cdnthumbwidth/height declare (scaled, same shape).
+        # Admit it only on the exact locator with exactly the declared non-zero cdnthumblength AND the declared aspect ratio.
+        if thumb_length_aspect(kv,meta,n):return (plain,fmt,meta,dict(kind='thumbnail_length',variant=role)),None
+        return None,'thumbnail_pixels_not_declared'
     pf=large_proof(kv,role,md,n)
     if pf is None:return None,'not_declared'
     pf['variant']=role;return (plain,fmt,meta,pf),None

@@ -10,6 +10,7 @@
 | `test_image_v2_sync.py` | 合成测试，覆盖接受和拒绝两类用例；改模块后必须跑 |
 | `dry_plan.py` | 对真实数据做只读 plan 演练，只在进程内伪造登记 |
 | `check_conversation.py` | 数据层检查：源 vs 正式库 vs API，并逐个文件校验 HTTP SHA 和解码 |
+| `unresolved_report.py` | 把本轮 media plan 仍未关联的消息导出成 CSV（逐条 + 按会话汇总），供用户在微信里手动下载 |
 | `check_page.cjs` | 页面检查：用 headless Chrome 真实渲染并对照 API |
 | `release_support/` | 发布用的 `witnessed_transition.py`、`install_primitives.py` |
 

@@ -31,8 +31,25 @@ class T(unittest.TestCase):
     def test_thumbnail_proof(self):
         p=jpeg(180,120);kv={'cdnthumbwidth':'180','cdnthumbheight':'120','cdnthumblength':str(len(p))}
         got,why=M.prove(kv,'thumbnail',p,{});self.assertEqual(got[3]['kind'],'thumbnail')
-        got,why=M.prove(dict(kv,cdnthumbwidth='181'),'thumbnail',p,{});self.assertIsNone(got);self.assertEqual(why,'thumbnail_pixels_not_declared')
+        nolen={k:v for k,v in kv.items() if k!='cdnthumblength'}
+        got,why=M.prove(dict(nolen,cdnthumbwidth='181'),'thumbnail',p,{});self.assertIsNone(got);self.assertEqual(why,'thumbnail_pixels_not_declared')
+        got,why=M.prove(dict(kv,cdnthumbwidth='181'),'thumbnail',p,{});self.assertEqual(got[3]['kind'],'thumbnail_length')  # exact length, 1px rounding
         got,why=M.prove(dict(kv,cdnthumblength='5'),'thumbnail',p,{});self.assertIsNone(got)
+    def test_thumbnail_length_aspect_proof(self):
+        # Real case: declared 488x469 + exact cdnthumblength, local CDN thumb is 218x210 (same shape, scaled).
+        p=jpeg(218,210);kv={'cdnthumbwidth':'488','cdnthumbheight':'469','cdnthumblength':str(len(p))}
+        got,why=M.prove(kv,'thumbnail',p,{});self.assertEqual(got[3]['kind'],'thumbnail_length');self.assertEqual(got[0],p)
+        up=jpeg(240,92);got,_=M.prove({'cdnthumbwidth':'120','cdnthumbheight':'45','cdnthumblength':str(len(up))},'thumbnail',up,{});self.assertEqual(got[3]['kind'],'thumbnail_length')
+        got,why=M.prove({'cdnthumbwidth':'120','cdnthumbheight':'40','cdnthumblength':str(len(up))},'thumbnail',up,{});self.assertIsNone(got)  # 3:1 vs 2.6:1
+        got,why=M.prove({'cdnthumbwidth':'0','cdnthumbheight':'0','cdnthumblength':str(len(up))},'thumbnail',up,{});self.assertIsNone(got)  # no declared shape
+        big=jpeg(976,938);got,_=M.prove(dict(kv,cdnthumblength=str(len(big))),'thumbnail',big,{});self.assertEqual(got[3]['kind'],'thumbnail_length')
+        # refusals: length off by one, length absent/zero, shape differs (rotated / cropped), non-digit fields
+        for bad in (dict(kv,cdnthumblength=str(len(p)+1)),dict(kv,cdnthumblength='0'),{k:v for k,v in kv.items() if k!='cdnthumblength'},
+                    dict(kv,cdnthumbwidth='469',cdnthumbheight='488'),dict(kv,cdnthumbheight='300'),dict(kv,cdnthumblength=' '+str(len(p))),
+                    dict(kv,cdnthumbwidth='0'),dict(kv,cdnthumblength='１'*len(str(len(p)))),dict(kv,cdnthumbwidth=None)):
+            got,why=M.prove(bad,'thumbnail',p,{});self.assertIsNone(got,bad);self.assertEqual(why,'thumbnail_pixels_not_declared')
+        # never used for large roles
+        got,why=M.prove(kv,'normal',p,{});self.assertIsNone(got);self.assertEqual(why,'not_declared')
     def test_large_proof(self):
         p=jpeg(1200,800);md=hashlib.md5(p).hexdigest()
         got,_=M.prove({'md5':md,'hdlength':str(len(p))},'hd',p,{});self.assertEqual((got[3]['field'],got[3]['length_field']),('md5','hdlength'))

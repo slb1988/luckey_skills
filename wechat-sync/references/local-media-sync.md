@@ -31,6 +31,7 @@ PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/py
 | 类型 | 本机来源 | 证明 |
 |---|---|---|
 | 缩略图 | 消息 stem 对应的 `_t.dat` / `_t_M.dat` | 解码后像素等于消息声明的 `cdnthumbwidth/height`；若声明了 `cdnthumblength`，字节数也要相等 |
+| 缩略图（`thumbnail_length`） | 同上 | 像素与声明不同时：字节数必须精确等于非零的 `cdnthumblength`，且宽高比与声明一致（`|w·H−h·W| ≤ max(W,H,w,h)`，即较大那张图 1 像素内的取整误差）。声明 0×0 没有形状可比，拒绝；宽高互换（旋转）也拒绝 |
 | 大图 | `.dat`、`_h.dat`、`_M.dat`、`_h_M.dat` | MD5 和字节数等于消息声明的某一组字段（`md5+length/hdlength`、`hdmd5+hdlength`、`origmd5+…`）；或者文件位于精确 locator 且字节数等于声明的 `length`（hd 用 `hdlength`） |
 | wxgf 大图 | 解密后为 `wxgf` | 先满足上一行的同一组规则，再用钉住的 ffmpeg 把每路 HEVC 单帧转成 PNG。容器内若同时有彩色和 8 位 alpha 两路，合成为 RGBA；alpha 全不透明时直接输出彩色图 |
 | 附件 | `msg/file/<月份>/<标题 或 md5.ext>` | MD5 和 `totallen` 等于 appmsg 声明；ZIP 要通过 CRC 校验和解压上限。登记为不可显示的 `attachment_original` |
@@ -80,6 +81,9 @@ V2 解密规则：
 - 网页里的语音播放器不在 DOM 中，检查时要 hook play。
 - 视频原来不在这条流程里，网页一直显示“归档未关联视频本体”。视频文件名不是内容 MD5，要从 packed_info 字段 4 的子字段 8 取 stem。本机常见 HEVC，浏览器不能稳定播放，需要转码副本；已有可播放 MP4 的消息不再追加。
 - 视频检查：`check_conversation.py` 只把“首选且可显示的 MP4”算作视频可用；`check_page.cjs` 要求气泡使用该 MP4，并实际播放最近一个视频（静音），要求时钟前进且有画面尺寸。
+
+- 微信本机保存的 CDN 缩略图常与 `cdnthumbwidth/height` 声明的像素不同（例如声明 488×469，实际 218×210；或声明 120×45，实际 240×92），但字节数与 `cdnthumblength` 完全一致。原规则把它们全拒了，网页显示“未关联”。现在按 `thumbnail_length` 证明（字节精确 + 宽高比一致）。2026-12-11 首次放行时 pending 范围补了 582 张。
+- 同步后要把仍未关联的媒体列给用户手动处理时，用 `unresolved_report.py <本轮 media 目录>/skipped.jsonl <本轮 sync 目录>`，生成逐条和按会话汇总两份 CSV（UTF-8 BOM，Excel 可直接打开）。CSV 含私人会话名，只放在 validation 下。
 
 ## 无法从本机恢复的情况
 
