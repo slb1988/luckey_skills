@@ -62,5 +62,6 @@ nohup .venv/bin/python make_book.py --book_name "<输入.epub>" \
 | 401 authentication_error | 网关虚拟 key 轮换了；重新从 pi 的 `models.json` 提取，或与 vault 根 `.env` 的 `OPENAILIKED_API_KEY` 核对（同一把，用 env-guard helper 读取） |
 | 连接超时/代理报错 | 网关在内网；确认 shell `no_proxy` 含 `10.77.77.4`（pdf2zh 侧已确认含，bbm 继承同一 shell 环境即可） |
 | 模型名 | anthropic 形状下传 `k3.1-pro`（上游回包显示 `kimi-k3`，正常）；OpenAI 形状的模型名未在 bbm 验证过 |
+| 全本秒完、0 段、输出无中文 | epub 是 calibre 从 PDF 转换的，正文全在 `<div>/<span>` 里、没有 `<p>`，默认 `--translate-tags p` 匹配不到段落。确认法：`unzip -p 书.epub '*.xhtml' \| head` 看不到 `<p>`。解法：原命令加 `--plan-classify all`（整书直接分区翻译，无需分类器，anthropic 路由兼容）重跑。2026-12-11 实测：《Unreal Engine Pro》0 段 → 加参后 4715 段正常翻完（生成 23/24 页中文对照） |
 | codex 路线 | bbm 支持 `--api_format codex` 花 Codex 订阅额度（本机 codex CLI 已登录），未实测，仅作网关不可用时的备选 |
 | 速度基线 | k3.1-pro 推理模型 ~3.6s/段；千段级书籍 ≈ 2 小时量级，务必后台跑 |

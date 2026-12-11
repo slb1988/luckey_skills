@@ -151,11 +151,40 @@ class T(unittest.TestCase):
     def test_variant_hardlinks(self):
         with tempfile.TemporaryDirectory(dir='/Volumes/Data/wechat-sync/collector/work/tmp') as t:
             d=Path(t);s='a'*32;(d/(s+'.dat')).write_bytes(b'x'*10);os.link(d/(s+'.dat'),d/(s+'_h.dat'))
-            self.assertEqual(M.read_variant(d,s,'_h.dat'),b'x'*10)
-            os.link(d/(s+'.dat'),d/'other.dat');self.assertEqual(M.read_variant(d,s,'_h.dat'),'foreign_hardlink')
+            r=M.read_variant(d,s,'_h.dat');self.assertEqual(r,b'x'*10);self.assertNotIsInstance(r,M.Linked)  # same-stem links are normal
+            os.link(d/(s+'.dat'),d/'other.dat');r=M.read_variant(d,s,'_h.dat')  # cross-stem: bytes marked Linked, filtered later by proof kind
+            self.assertIsInstance(r,M.Linked);self.assertEqual(bytes(r),b'x'*10);self.assertEqual(r.foreign,1)
             (d/(s+'_t.dat')).symlink_to(d/'other.dat');self.assertEqual(M.read_variant(d,s,'_t.dat'),'unsupported_inode_or_size')
             self.assertIsNone(M.read_variant(d,'b'*32,'_h.dat'))
             with self.assertRaises(ValueError):M.read_variant(d,s,'.jpg')
+    def test_foreign_hardlink_association(self):
+        # WeChat deduplicates identical content across chats into one inode. Content-MD5-bound proofs admit the
+        # cross-linked variant (both messages then share one SHA-addressed asset); weaker proof tiers keep refusing.
+        import base64 as _b, json as _j, hashlib as _h, datetime as _dt
+        def packed_img(st):
+            inner=b'\x22\x20'+st.encode();body=b'\x1a'+bytes([len(inner)])+inner
+            return _j.dumps({'packed_info_data':{'encoding':'base64','data':_b.b64encode(body).decode()}})
+        st='0123456789abcdef0123456789abcdef';zero='0'*32
+        with tempfile.TemporaryDirectory(dir='/Volumes/Data/wechat-sync/collector/work/tmp') as tmp:
+            acct=Path(tmp);conv='peer_x';ts=1790000000;mo=_dt.datetime.fromtimestamp(ts).strftime('%Y-%m')
+            d=acct/'msg'/'attach'/_h.md5(conv.encode()).hexdigest()/mo/'Img';d.mkdir(parents=True)
+            plain=jpeg(1200,800);md=_h.md5(plain).hexdigest();(d/(st+'.dat')).write_bytes(v2(plain,KEY,XOR))
+            def row(content):
+                r=[None]*12;r[5]=conv;r[7]=ts;r[8]=3;r[9]=content;r[11]=packed_img(st);return r
+            keys=[(XOR,KEY)];decl_c=f'<msg><img md5="{md}" length="{len(plain)}"/></msg>'
+            f,notes=M.observe(acct,keys,row(decl_c),row(decl_c),{})  # sole link: declared, unmarked
+            self.assertEqual(len(f),1);self.assertEqual(f[0]['proof']['kind'],'declared');self.assertNotIn('shared_inode',f[0]['proof'])
+            os.link(d/(st+'.dat'),acct/'elsewhere.dat')  # cross-stem link: declared still admits, marked
+            f,notes=M.observe(acct,keys,row(decl_c),row(decl_c),{})
+            self.assertEqual(len(f),1);self.assertEqual(f[0]['proof']['kind'],'declared');self.assertEqual(f[0]['proof']['shared_inode'],1)
+            loc_c=f'<msg><img md5="{zero}" length="{len(plain)}"/></msg>'  # same inode, locator_length tier: refused
+            f,notes=M.observe(acct,keys,row(loc_c),row(loc_c),{})
+            self.assertEqual(f,[]);self.assertIn('.dat:foreign_hardlink_locator_length',notes)
+            th_c=f'<msg><img md5="{md}" length="{len(plain)}" cdnthumbwidth="1200" cdnthumbheight="800" cdnthumblength="{len(plain)}"/></msg>'
+            (d/(st+'_t.dat')).write_bytes(v2(plain,KEY,XOR));os.link(d/(st+'_t.dat'),acct/'thumb_elsewhere.dat')
+            f,notes=M.observe(acct,keys,row(th_c),row(th_c),{})  # cross-linked thumbnail refused; declared large still admitted
+            self.assertIn('_t.dat:foreign_hardlink_thumbnail',notes)
+            self.assertEqual(len(f),1);self.assertEqual(f[0]['proof']['kind'],'declared')
     def test_key_derivation_from_names_only(self):
         with tempfile.TemporaryDirectory(dir='/Volumes/Data/wechat-sync/collector/work/tmp') as t:
             k=Path(t);(k/'key_300_x.statistic').write_text('');(k/'key_0_x').write_text('');(k/'unrelated').write_text('')

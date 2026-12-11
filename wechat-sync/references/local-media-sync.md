@@ -82,7 +82,7 @@ V2 解密规则：
 
 ## 已遇到并修复的边界
 
-- WeChat 会把 `.dat` 和 `_h.dat` 硬链接到同一份文件。只允许同一 stem 的变体之间存在硬链接，与其他文件共享的硬链接一律拒绝。
+- WeChat 会把 `.dat` 和 `_h.dat` 硬链接到同一份文件（同 stem 变体间硬链接始终允许）。微信还会把**相同内容跨会话去重成同一 inode**（另一会话目录下出现不同 stem 的链接）：2026-12-11 起按证明等级区分——解密后全文 MD5 绑定消息自身声明的证明（`declared` / `declared_container`）收编并在 proof 里记 `shared_inode`，内容相同的消息共享同一份 SHA 寻址资产（即硬链接所表达的关联）；`locator_length`、`thumbnail*` 这类不含全文 MD5 的证明对跨链接 inode 仍然拒绝（ skipped 里可见 `foreign_hardlink_<kind>`）。publish 仍在锁内重证同一文件的 cipher SHA，跨侧改动会响铃失败而不是污染档案。
 - `_M.dat` / `_t_M.dat` 是明文 JPEG，不是 V2。
 - 有些 wxgf 的 MD5 与声明不符，但精确 locator 下的字节数与声明一致，按 `locator_length` 处理。
 - 灰度 HEVC 实际是彩色加 alpha 两路，需要分开解码再合成。
@@ -94,7 +94,7 @@ V2 解密规则：
 - 微信本机保存的 CDN 缩略图常与 `cdnthumbwidth/height` 声明的像素不同（例如声明 488×469，实际 218×210；或声明 120×45，实际 240×92），但字节数与 `cdnthumblength` 完全一致。原规则把它们全拒了，网页显示“未关联”。现在按 `thumbnail_length` 证明（字节精确 + 宽高比一致）。2026-12-11 首次放行时 pending 范围补了 582 张。
 - 用户在微信里手动补下载老视频后：pending 只扫 outbox 等待任务，历史消息要用 `conversation:<id>` 范围重证。手动下载的 mp4 常是重封装文件（字节数与声明一致、MD5 不同）或声明缺 MD5，`videomsg_locator_length` 收编；字节数不符的仍是压缩版/不完整，拒绝。2026-12-11 首次放行收编 102 条。
 - `production_outbox` 不覆盖的历史媒体比预想多：一个大群 conversation 范围一次补了 17,407 项。排查“网页里少了媒体”时先跑该会话的 conversation 范围 plan，不要只看 pending。
-- 已注册资产的 `displayable` 可能是历史保守判定（同 SHA、同尺寸，ffprobe 实测 H.264/AAC 可播却登记 0）。plan 撞 `registered asset conflict` 时先诊断元数据哪一项漂移；仅 disp 0→1 且实测兼容的，用生产 writable 通道在锁内修正并留证，不要放宽 require。
+- 已注册资产的 `displayable` 可能是历史保守判定（同 SHA、同尺寸，ffprobe 实测 H.264/AAC 可播却登记 0）。plan 撞 `registered asset conflict` 时先诊断元数据哪一项漂移；仅 disp 0→1 且实测兼容的，用生产 writable 通道在锁内修正并留证，不要放宽 require。2026-12-11 已按此批量修正：全库 1,083 个 disp=0 视频资产中 747 个实测 H.264/yuv420p+AAC 可播并修正（证据 `validation/asset-disp-fix-20261211-4/`），336 个 HEVC/mpeg4 实测不可播维持 disp=0。token 只读 receipts，该修正不影响 checkpoint。
 - 发布期间禁止并行重读流量：`all-current-messages.sqlite3` 是 rollback journal（非 WAL），写连接 timeout=0，check_conversation 的长读事务或 check_page 的高并发 API 拉取都会让 publish 的 commit 立刻 `database is locked`。中断后 sync_all 的 media_resume 会用同一 plan --recover 自动完成，不要重 plan。
 - sync_all 的 collect 前置会拒绝存在 `stop.request` 的状态。采集器正常停止后该文件会残留（`start()` 自己会 unlink 它）：先用 status 佐证进程已停、无错误、锁空闲、文件 mtime 与 stopped_at 一致，确认是已兑现的停止请求后删除再跑；不是绕 guard，是清除已消费的指令。
 - check_page 对群聊的文本对比要剥 `sender:\n` 前缀；超大群（约 1.7 万条以上）全量渲染需要比 400 次更多的滚动轮次；偶发图片加载失败（两次运行失败消息不同、文件 HTTP 完好）是并发噪声，页面内复验后降级为 transient，不算 problem。

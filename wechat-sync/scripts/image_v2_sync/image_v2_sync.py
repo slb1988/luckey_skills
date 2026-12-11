@@ -28,6 +28,10 @@ V2 is decrypted in memory, plain JPEG/PNG copies are read as is.
                              raw wins within a tier; same probe/transcode rules apply
 Only variants with more pixels than the message's current best displayable image are added;
 existing edges, preferred flags and parent receipts are never changed.
+Cross-stem hardlinks (WeChat deduplicates identical content across chats into one inode): the variant
+bytes are still read at the exact locator, but only content-MD5-bound proofs (declared / *_container)
+admit them; locator_length / thumbnail* on a cross-linked inode stay refused. Content-identical
+messages then share one SHA-addressed asset, which is the association the hardlink implies.
 """
 import argparse,base64,ctypes,datetime,hashlib,io,math,os,re,shutil,stat,subprocess,sys,tempfile,time
 from pathlib import Path
