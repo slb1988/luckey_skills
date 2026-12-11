@@ -109,18 +109,27 @@ def variant_dir(acct,row):
 # (role, exact file suffix). WeChat also writes plain JPEG/PNG copies under the _M names.
 VARIANTS=(('thumbnail','_t.dat'),('normal','.dat'),('hd','_h.dat'),('thumbnail','_t_M.dat'),('normal','_M.dat'),('hd','_h_M.dat'))
 ROLE=dict((s,r) for r,s in VARIANTS)
+class Linked(bytes):
+    """Exact-locator variant bytes whose inode is also linked from outside this stem's own variant set (WeChat
+    deduplicates identical content across chats by hardlinking). Admitted only for proof kinds that bind the full
+    decrypted content cryptographically (declared / declared_container); publish re-reads and re-proves the exact
+    bytes in-lock, so a later foreign-side change fails the re-proof loudly instead of corrupting the archive.
+    Content-identical messages then share the same SHA-addressed asset: the association WeChat implies."""
 def read_variant(d,st_name,suffix):
-    """Exact file; hardlinks allowed only among this stem's own variants (WeChat links .dat/_h.dat)."""
+    """Exact file; same-stem variant hardlinks are normal (WeChat links .dat/_h.dat). Cross-stem links come back
+    as Linked and are filtered by proof kind in observe(); never auto-admitted on location/length alone."""
     require(suffix in ROLE,'unknown variant suffix');p=d/(st_name+suffix)
     if not os.path.lexists(p):return None
     require(p.parent.resolve(strict=True)==p.parent,'redirected variant directory')
     st=p.lstat()
     if not stat.S_ISREG(st.st_mode) or not 0<st.st_size<=LIMIT:return 'unsupported_inode_or_size'
     sib=[q for q in (d/(st_name+x) for x in ROLE) if os.path.lexists(q) and (q.lstat().st_dev,q.lstat().st_ino)==(st.st_dev,st.st_ino)]
-    if st.st_nlink!=len(sib):return 'foreign_hardlink'
+    foreign=st.st_nlink-len(sib)
     with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
         fs=os.fstat(f.fileno());require((fs.st_dev,fs.st_ino,fs.st_size)==(st.st_dev,st.st_ino,st.st_size),'variant changed');b=f.read(st.st_size+1)
-    require(len(b)==st.st_size,'variant changed while reading');return b
+    require(len(b)==st.st_size,'variant changed while reading')
+    if foreign>0:o=Linked(b);o.foreign=foreign;return o
+    return b
 
 def tool_pins():
     return {n:H(p.resolve(strict=True).read_bytes()) for n,p in TOOLS.items()}
@@ -207,7 +216,13 @@ def observe(acct,keys,row,n,tools):
         else:notes.append(suffix+':unknown_format');continue
         got,why=prove(kv,role,plain,tools)
         if got is None:notes.append(suffix+':'+why);continue
-        data,fmt,meta,proof=got;proof.update(suffix=suffix,cipher_sha=H(b),cipher_bytes=len(b),stem=st_name,month=d.parent.name)
+        data,fmt,meta,proof=got
+        if isinstance(b,Linked):
+            # Cross-chat hardlink: admit only when the full decrypted content is MD5-bound to the message's own
+            # declaration; location/length-only and thumbnail proofs keep the old refusal.
+            if proof['kind'] not in ('declared','declared_container'):notes.append(suffix+':foreign_hardlink_'+proof['kind']);continue
+            proof['shared_inode']=b.foreign
+        proof.update(suffix=suffix,cipher_sha=H(b),cipher_bytes=len(b),stem=st_name,month=d.parent.name)
         h=H(data)
         if h not in found or (found[h]['role']=='thumbnail' and role!='thumbnail'):
             found[h]=dict(sha=h,bytes=data,fmt=fmt,meta=meta,role='thumbnail' if role=='thumbnail' else 'decoded_variant_unproven_original',proof=proof)

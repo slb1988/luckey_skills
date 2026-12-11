@@ -96,7 +96,11 @@ V2 解密规则：
 - `production_outbox` 不覆盖的历史媒体比预想多：一个大群 conversation 范围一次补了 17,407 项。排查“网页里少了媒体”时先跑该会话的 conversation 范围 plan，不要只看 pending。
 - 已注册资产的 `displayable` 可能是历史保守判定（同 SHA、同尺寸，ffprobe 实测 H.264/AAC 可播却登记 0）。plan 撞 `registered asset conflict` 时先诊断元数据哪一项漂移；仅 disp 0→1 且实测兼容的，用生产 writable 通道在锁内修正并留证，不要放宽 require。
 - 发布期间禁止并行重读流量：`all-current-messages.sqlite3` 是 rollback journal（非 WAL），写连接 timeout=0，check_conversation 的长读事务或 check_page 的高并发 API 拉取都会让 publish 的 commit 立刻 `database is locked`。中断后 sync_all 的 media_resume 会用同一 plan --recover 自动完成，不要重 plan。
+- sync_all 的 collect 前置会拒绝存在 `stop.request` 的状态。采集器正常停止后该文件会残留（`start()` 自己会 unlink 它）：先用 status 佐证进程已停、无错误、锁空闲、文件 mtime 与 stopped_at 一致，确认是已兑现的停止请求后删除再跑；不是绕 guard，是清除已消费的指令。
 - check_page 对群聊的文本对比要剥 `sender:\n` 前缀；超大群（约 1.7 万条以上）全量渲染需要比 400 次更多的滚动轮次；偶发图片加载失败（两次运行失败消息不同、文件 HTTP 完好）是并发噪声，页面内复验后降级为 transient，不算 problem。
+- check_page 的图片像素对比必须感知 EXIF orientation：Chrome 默认按 EXIF 旋转显示，`naturalWidth/Height` 会报告交换后的宽高（orientation 5–8）；数据层（PIL，不旋转）与文件本身是对的。修复为：像素不符时抓取同一份 `/media/<sha>` 解析 JPEG EXIF，仅当 orientation ∈ 5–8 且宽高互换匹配才接受（单独计 `exif_rotated`），其余仍报 problem。lightbox 大图比较同理。
+- check_page 在长会话渲染时气泡可能被时间线卸载：快照里见过的元素在后续 evaluate 时可能已不在 DOM（`scrollIntoView` 报 null）。修复为 evaluate 内先判空返回 null：图片走既有 `_recheck` 复验通道，语音/视频记 `skipped_detached` 后跳过，不让一次性竞态中断整轮检查。
+- check_page 对 40 万条级超大群不可行（数据层需逐文件 HTTP 取回、页面层滚动轮次远超上限）；`--check` 选近期活跃、数千条级的会话即可覆盖两层，不代表全库逐会话复验。
 - 同步后要把仍未关联的媒体列给用户手动处理时，用 `unresolved_report.py <本轮 media 目录>/skipped.jsonl <本轮 sync 目录>`，生成逐条和按会话汇总两份 CSV（UTF-8 BOM，Excel 可直接打开）。CSV 含私人会话名，只放在 validation 下。
 
 ## 无法从本机恢复的情况
