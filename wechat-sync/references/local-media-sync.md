@@ -58,7 +58,15 @@ V2 解密规则：
 3. 发布，执行 `release.py build → freeze → preflight → upgrade --user-approved`。生产的 format-5 规则只允许 `image_v2_sync.py` 一个文件变化，其余钉住的文件必须逐字节不变。每次升级会走一次 `witnessed_transition`，并留下目标回执和代码备份。
 4. 用户每次要求同步都会带上这个流程；修好的边界情况要写进测试和本文件，不要只留在某个 validation 目录里。
 
+模块结构要点：
+
+- 证明集中在 `prove()`（图片）及 `observe_*`（附件、视频、语音）。publish 在锁内对同一本机文件重跑同一个 `prove()`，要求内容 SHA 和 proof `kind` 都与 plan 一致。所以新增一种证明只需改 `prove()`、模块 docstring 和测试，再走 release；plan 输出的 `adds_by_proof` 会按新 kind 计数。
+- plan、`dry_plan.py` 和 `release.py build` 的 evidence 目录必须直接位于 `validation/` 下，权限不能有 group/other 位（用 `mkdir -m 700` 建）。plan 要求目录里还没有 `plan.json`，build 要求目录为空。每次都新建，不复用旧目录。
+- `message_type` 的低 32 位才是基础类型（49 appmsg、43 视频），高位带子类型，例如文件消息存为 `(6<<32)|49`。判断类型和做统计时都先 `& 0xFFFFFFFF`。
+
 ## 检查网页是否与源一致
+
+两个检查都经过 8876 服务（`/api/messages`、文件 URL 和页面），所以检查前要确认服务在运行。检查是 `sync_all.py` 的最后一步：检查报 problems 时，前面的发布和媒体已经提交（见 `stages.jsonl`），修好后用 `--no-collect` 重跑即可，不用重新采集。
 
 - `check_conversation.py <id>`：对比采集源（当前代次）、正式库和 `/api/messages` 的全部分页。核对每条消息的 server_id、类型、时间和正文；逐个文件 HTTP 取回，校验 SHA 和大小，图片做完整解码。列出没有可用媒体的图片、语音和附件。
 - `check_page.cjs <id>`：用一次性 headless Chrome 打开 `http://127.0.0.1:8876/#/c/<id>`（只允许访问 127.0.0.1）。逐项检查：
