@@ -23,6 +23,9 @@ V2 is decrypted in memory, plain JPEG/PNG copies are read as is.
   videomsg_md5_length        video at msg/video/<month>/<stem>.mp4 (md5+length) or <stem>_raw.mp4 (rawmd5+rawlength),
                              stem from packed_info; video_original. H.264+AAC is displayable as is; otherwise the pinned
                              ffmpeg transcodes to H.264/AAC twice, both outputs must be byte-identical (video_compatible)
+  videomsg_locator_length    same exact locator with exactly the declared length/rawlength but a different or absent
+                             MD5 (WeChat remuxes on manual download, byte size preserved); md5-exact proofs always win,
+                             raw wins within a tier; same probe/transcode rules apply
 Only variants with more pixels than the message's current best displayable image are added;
 existing edges, preferred flags and parent receipts are never changed.
 """
@@ -325,18 +328,20 @@ def transcode(src,tools,meta):
     return outs[0],cm
 
 def observe_video(acct,row,tools):
-    kv=video_decl(row);st_name=video_stem(row[11]);d=video_dir(acct,row);found=[];notes=[]
+    kv=video_decl(row);st_name=video_stem(row[11]);d=video_dir(acct,row);exact=[];loc=[];notes=[]
     for suffix,mf,lf in VIDEO_NAMES:
         md,n=kv.get(mf,'').lower(),kv.get(lf,'')
-        if not (re.fullmatch('[0-9a-f]{32}',md) and re.fullmatch('[0-9]{1,12}',n) and int(n)>0):continue
+        if md and not re.fullmatch('[0-9a-f]{32}',md):continue  # malformed declared MD5: distrust that variant's declaration
+        if not (re.fullmatch('[0-9]{1,12}',n or '') and int(n)>0):continue
         b=read_file(d/(st_name+suffix),int(n),VIDEO_LIMIT)
         if b is None:continue
         if isinstance(b,str):notes.append('video'+suffix+':'+b);continue
-        if hashlib.md5(b).hexdigest()!=md:notes.append('video'+suffix+':md5_differs');continue
-        found.append((suffix,mf,lf,b))
+        if md and hashlib.md5(b).hexdigest()==md:exact.append((suffix,mf,lf,b))
+        else:loc.append((suffix,mf,lf,b));notes.append('video'+suffix+':locator_length')
+    found=exact or loc
     if not found:return [],notes
     suffix,mf,lf,b=found[-1]
-    proof=dict(kind='videomsg_md5_length',name=st_name+suffix,month=d.name,md5_field=mf,length_field=lf,source_sha=H(b))
+    proof=dict(kind='videomsg_md5_length' if exact else 'videomsg_locator_length',name=st_name+suffix,month=d.name,md5_field=mf,length_field=lf,source_sha=H(b))
     with tempfile.TemporaryDirectory(prefix='video-',dir=ROOT/'collector/work/tmp') as tdir:
         src=Path(tdir)/'in.mp4';src.write_bytes(b)
         try:meta=probe_video(src,tools)
@@ -345,7 +350,7 @@ def observe_video(acct,row,tools):
         if orig['disp']:return [orig],notes
         try:c,cm=transcode(src,tools,meta)
         except (ValueError,subprocess.TimeoutExpired) as ex:return [orig],notes+['video:'+str(ex).split(':',1)[-1].strip()[:60]]
-    comp=dict(sha=H(c),bytes=c,fmt='iso_bmff',meta=dict(width=cm['width'],height=cm['height']),valid=dict(cm,method=KIND,original_sha256=orig['sha']),role='video_compatible',disp=1,proof=dict(proof,kind='videomsg_md5_length_transcoded'))
+    comp=dict(sha=H(c),bytes=c,fmt='iso_bmff',meta=dict(width=cm['width'],height=cm['height']),valid=dict(cm,method=KIND,original_sha256=orig['sha']),role='video_compatible',disp=1,proof=dict(proof,kind=proof['kind']+'_transcoded'))
     return [orig,comp],notes
 
 # ---------- voice (VoiceInfo BLOB in media_N.db; same contract as importer.py kind 34) ----------
@@ -552,7 +557,9 @@ def reprove(acct,keys,tools,row,n,it,assets,E,shards=None):
         require(len(ps)==1,'video proof set');p=it['adds'][0]['proof'];sx={s:(mf,lf) for s,mf,lf in VIDEO_NAMES}
         require(p['month']==d.name and p['name'] in {st_name+s for s in sx} and sx[p['name'][len(st_name):]]==(p['md5_field'],p['length_field']),'video locator mismatch')
         b=read_file(d/p['name'],int(kv.get(p['length_field'],'0') or 0),VIDEO_LIMIT)
-        require(isinstance(b,bytes) and H(b)==p['source_sha'] and hashlib.md5(b).hexdigest()==kv.get(p['md5_field'],'').lower(),'exact local video changed')
+        require(isinstance(b,bytes) and H(b)==p['source_sha'],'exact local video changed')
+        require(p.get('kind') in ('videomsg_md5_length','videomsg_locator_length'),'video proof kind')
+        if p['kind']=='videomsg_md5_length':require(hashlib.md5(b).hexdigest()==kv.get(p['md5_field'],'').lower(),'exact local video changed')
         for v in it['adds']:
             o=read_bytes(E/'objects'/v['sha'],assets[v['sha']]['n']);require(H(o)==v['sha'] and (v['role']!='video_original' or o==b),'frozen object differs')
         return

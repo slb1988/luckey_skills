@@ -36,6 +36,7 @@ PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/py
 | wxgf 大图 | 解密后为 `wxgf` | 先满足上一行的同一组规则，再用钉住的 ffmpeg 把每路 HEVC 单帧转成 PNG。容器内若同时有彩色和 8 位 alpha 两路，合成为 RGBA；alpha 全不透明时直接输出彩色图 |
 | 附件 | `msg/file/<月份>/<标题 或 md5.ext>` | MD5 和 `totallen` 等于 appmsg 声明；ZIP 要通过 CRC 校验和解压上限。登记为不可显示的 `attachment_original` |
 | 视频 | `msg/video/<月份>/<stem>.mp4`、`<stem>_raw.mp4`；stem 取 packed_info 字段 4→8 | `.mp4` 的 MD5 和字节数等于 videomsg 的 `md5`+`length`，`_raw.mp4` 等于 `rawmd5`+`rawlength`；两者都证明时取 raw。ffprobe 须为单视频轨 MP4。H.264（yuv420p/yuvj420p）+AAC 直接作为可播放的 `video_original`；其他编码（多为 HEVC）的原件登记为不可播放，再用钉住的 ffmpeg 单线程 bitexact 转成 H.264/AAC 两次，字节一致且时长相符才作为 `video_compatible` 首选播放 |
+| 视频（`videomsg_locator_length`） | 同上精确路径 | 声明 `length`/`rawlength` 与文件字节数精确相等，但 MD5 不匹配或缺失（微信手动下载时重封装，字节数不变）：MD5 精确证明优先，同层内 raw 优先；probe/转码规则同上 |
 | 语音 | 各 `media_N.db` 的 VoiceInfo | 按 `(Name2Id → chat_name_id, svr_id)` 走索引查询，必须恰好命中一行；SILK 包结构合法；用钉住的 `tools/silk-decoder` 解码两次，PCM 必须一致；生成 24 kHz 单声道 16 位 WAV。写入的行与 `importer.py` 的 kind 34 相同 |
 
 V2 解密规则：
@@ -91,6 +92,11 @@ V2 解密规则：
 - 视频检查：`check_conversation.py` 只把“首选且可显示的 MP4”算作视频可用；`check_page.cjs` 要求气泡使用该 MP4，并实际播放最近一个视频（静音），要求时钟前进且有画面尺寸。
 
 - 微信本机保存的 CDN 缩略图常与 `cdnthumbwidth/height` 声明的像素不同（例如声明 488×469，实际 218×210；或声明 120×45，实际 240×92），但字节数与 `cdnthumblength` 完全一致。原规则把它们全拒了，网页显示“未关联”。现在按 `thumbnail_length` 证明（字节精确 + 宽高比一致）。2026-12-11 首次放行时 pending 范围补了 582 张。
+- 用户在微信里手动补下载老视频后：pending 只扫 outbox 等待任务，历史消息要用 `conversation:<id>` 范围重证。手动下载的 mp4 常是重封装文件（字节数与声明一致、MD5 不同）或声明缺 MD5，`videomsg_locator_length` 收编；字节数不符的仍是压缩版/不完整，拒绝。2026-12-11 首次放行收编 102 条。
+- `production_outbox` 不覆盖的历史媒体比预想多：一个大群 conversation 范围一次补了 17,407 项。排查“网页里少了媒体”时先跑该会话的 conversation 范围 plan，不要只看 pending。
+- 已注册资产的 `displayable` 可能是历史保守判定（同 SHA、同尺寸，ffprobe 实测 H.264/AAC 可播却登记 0）。plan 撞 `registered asset conflict` 时先诊断元数据哪一项漂移；仅 disp 0→1 且实测兼容的，用生产 writable 通道在锁内修正并留证，不要放宽 require。
+- 发布期间禁止并行重读流量：`all-current-messages.sqlite3` 是 rollback journal（非 WAL），写连接 timeout=0，check_conversation 的长读事务或 check_page 的高并发 API 拉取都会让 publish 的 commit 立刻 `database is locked`。中断后 sync_all 的 media_resume 会用同一 plan --recover 自动完成，不要重 plan。
+- check_page 对群聊的文本对比要剥 `sender:\n` 前缀；超大群（约 1.7 万条以上）全量渲染需要比 400 次更多的滚动轮次；偶发图片加载失败（两次运行失败消息不同、文件 HTTP 完好）是并发噪声，页面内复验后降级为 transient，不算 problem。
 - 同步后要把仍未关联的媒体列给用户手动处理时，用 `unresolved_report.py <本轮 media 目录>/skipped.jsonl <本轮 sync 目录>`，生成逐条和按会话汇总两份 CSV（UTF-8 BOM，Excel 可直接打开）。CSV 含私人会话名，只放在 validation 下。
 
 ## 无法从本机恢复的情况

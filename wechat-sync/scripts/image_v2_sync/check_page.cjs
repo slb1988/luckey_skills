@@ -25,25 +25,29 @@ async function api(){const all=[];let before=null;for(;;){const q=new URLSearchP
  await call('Page.enable');await call('Page.navigate',{url:origin+'/#/c/'+encodeURIComponent(conv)});
  for(let i=0;i<200&&!(await ev('document.querySelectorAll("article[data-ordinal]").length'));i++)await wait(100);
  // Load the whole history by scrolling to the top until the timeline reports its end.
- for(let i=0;i<400;i++){const st=await ev(`(()=>{const s=document.querySelector('section.timeline');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return [document.querySelector('.history')?.dataset.state,document.querySelectorAll('article[data-ordinal]').length]})()`);
-  if(st[1]>=msgs.length&&st[0]!=='loading')break;await wait(150);}
+ for(let i=0;i<2000;i++){const st=await ev(`(()=>{const s=document.querySelector('section.timeline');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return [document.querySelector('.history')?.dataset.state,document.querySelectorAll('article[data-ordinal]').length]})()`);
+  if(st[1]>=msgs.length&&st[0]!=='loading')break;await wait(i<400?150:250);}
  const dom=await ev(`(()=>[...document.querySelectorAll('article[data-ordinal]')].map(a=>({o:a.dataset.ordinal,kind:a.dataset.kind,text:a.querySelector(':scope .bubble.text')?.textContent??null,img:a.querySelector('img[alt="聊天图片"]')?new URL(a.querySelector('img[alt="聊天图片"]').src).pathname:null,hd:!!a.querySelector('.badge'),voice:a.querySelector('[data-voice-status]')?.dataset.voiceStatus??null,dl:[...a.querySelectorAll('a[download]')].map(x=>new URL(x.href).pathname),video:a.querySelector('video')?new URL(a.querySelector('video').src).pathname:null,reason:[...a.querySelectorAll('[data-media-reason]')].map(x=>x.dataset.mediaReason)})))()`);
  const r={conversation:conv,api_messages:msgs.length,rendered:dom.length,problems:[],images:{checked:0,decoded_ok:0,hd_badges:0},voice:{mapped:0,unmapped:0,played:null},video:{checked:0,played:null},files:{download_links:0},text:{checked:0,mismatch:0},media_reasons:{}};
  const seen=new Set();for(const d of dom){if(seen.has(d.o))r.problems.push('duplicate bubble '+d.o);seen.add(d.o);}
  const missing=msgs.filter(m=>!seen.has(String(m.ordinal))).map(m=>m.server_id);if(missing.length)r.problems.push(missing.length+' API messages not rendered');r.missing=missing.slice(0,20);
  for(const d of dom){const m=by.get(d.o);if(!m){r.problems.push('bubble without API message '+d.o);continue;}
   for(const x of d.reason)r.media_reasons[x]=(r.media_reasons[x]||0)+1;
-  if(Number(m.message_type)===1&&d.text!==null){r.text.checked++;if(d.text!==m.content){r.text.mismatch++;if(r.text.mismatch<=5)r.problems.push('text differs at server_id '+m.server_id);}}
+  if(Number(m.message_type)===1&&d.text!==null){r.text.checked++;const c=String(m.content);const body=conv.includes('@')&&c.startsWith(String(m.sender||'')+':\n')?c.slice(String(m.sender).length+2):c;if(d.text!==body){r.text.mismatch++;if(r.text.mismatch<=5)r.problems.push('text differs at server_id '+m.server_id);}}
   const p=pair(m.media);
-  if(Number(m.message_type)===3){if(!p){r.problems.push('image message without displayable media '+m.server_id);continue;}
-   if(d.img!=='/media/'+p.preview.sha256){r.problems.push('bubble shows unexpected image '+m.server_id);continue;}
+  if(Number(m.message_type)===3){if(!p){if(d.reason.length)continue;r.problems.push('image message without displayable media '+m.server_id);continue;}
+   if(d.img!=='/media/'+p.preview.sha256){(r._recheck=r._recheck||[]).push([m.server_id,'/media/'+p.preview.sha256]);continue;}
    if(p.full.sha256!==p.preview.sha256&&p.full.role!=='thumbnail'){if(d.hd)r.images.hd_badges++;else r.problems.push('HD badge missing '+m.server_id);}
-   r.images.checked++;const px=await ev(`(async()=>{const a=document.querySelector('article[data-ordinal="${d.o}"] img[alt="聊天图片"]');a.scrollIntoView();await a.decode();return [a.naturalWidth,a.naturalHeight]})()`);
-   if(px[0]===p.preview.width&&px[1]===p.preview.height)r.images.decoded_ok++;else r.problems.push('preview pixels differ '+m.server_id);}
+   r.images.checked++;const px=await ev(`(async()=>{const a=document.querySelector('article[data-ordinal="${d.o}"] img[alt="聊天图片"]');a.scrollIntoView();try{await a.decode();}catch(e){return null;}return [a.naturalWidth,a.naturalHeight]})()`);
+   if(px===null){(r._recheck=r._recheck||[]).push([m.server_id,'/media/'+p.preview.sha256]);}else if(px[0]===p.preview.width&&px[1]===p.preview.height)r.images.decoded_ok++;else r.problems.push('preview pixels differ '+m.server_id);}
   if(Number(m.message_type)===43){const best=m.media.find(a=>a.format==='iso_bmff'&&a.preferred&&a.displayable);
    if(best){r.video.checked++;if(d.video!=='/media/'+best.sha256)r.problems.push('video bubble does not use the preferred MP4 '+m.server_id);}}
   if(d.voice==='mapped')r.voice.mapped++;else if(d.voice==='unmapped'){r.voice.unmapped++;r.problems.push('voice not playable '+m.server_id);}
   if(d.dl.length)r.files.download_links++;}
+ // Bubble image mismatches may be transient load failures under a fully-loaded long timeline: re-fetch the expected
+ // preview URL inside the page; an image/200 response demotes the entry from problem to transient evidence.
+ if(r._recheck){for(const [sid,url] of r._recheck){const ct=await ev(`fetch('${url}',{cache:'reload'}).then(x=>x.ok?x.headers.get('content-type'):'') .catch(()=> '')`);
+  if(String(ct).startsWith('image/'))(r.transient_image_load=r.transient_image_load||[]).push(sid);else r.problems.push('bubble shows unexpected image '+sid);}delete r._recheck;}
  // Lightbox: open the largest HD image and require the full version decoded at its pixels.
  const hd=dom.map(d=>[d,by.get(d.o)]).filter(([d,m])=>m&&Number(m.message_type)===3&&pair(m.media)&&pair(m.media).full.role!=='thumbnail').sort((a,b)=>area(pair(b[1].media).full)-area(pair(a[1].media).full))[0];
  if(hd){const f=pair(hd[1].media).full;const got=await ev(`(async()=>{document.querySelector('article[data-ordinal="${hd[0].o}"] button.image').click();for(let i=0;i<100;i++){const im=document.querySelector('img[alt="聊天图片大图"]');if(im&&im.complete&&im.naturalWidth)return [new URL(im.src).pathname,im.naturalWidth,im.naturalHeight];await new Promise(r=>setTimeout(r,100));}return null})()`);

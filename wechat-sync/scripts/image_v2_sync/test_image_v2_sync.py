@@ -120,7 +120,11 @@ class T(unittest.TestCase):
             f,notes=M.observe_video(acct,row(ok),M.TOOLS_STR)
             self.assertEqual([(v['role'],v['disp'],v['fmt']) for v in f],[('video_original',1,'iso_bmff')]);self.assertEqual(f[0]['proof']['kind'],'videomsg_md5_length')
             self.assertEqual((f[0]['meta']['width'],f[0]['meta']['height']),(98,66))
-            f,notes=M.observe_video(acct,row(dict(ok,md5='0'*32)),M.TOOLS_STR);self.assertEqual(f,[]);self.assertIn('video.mp4:md5_differs',notes)
+            f,notes=M.observe_video(acct,row(dict(ok,md5='0'*32)),M.TOOLS_STR)  # declared length but wrong MD5: locator_length tier
+            self.assertEqual([(v['role'],v['disp']) for v in f],[('video_original',1)]);self.assertEqual(f[0]['proof']['kind'],'videomsg_locator_length');self.assertIn('video.mp4:locator_length',notes)
+            f,notes=M.observe_video(acct,row(dict(length=str(len(h264)))),M.TOOLS_STR)  # declared length only, MD5 absent: same locator_length tier
+            self.assertEqual([(v['role'],v['disp']) for v in f],[('video_original',1)]);self.assertEqual(f[0]['proof']['kind'],'videomsg_locator_length');self.assertIn('video.mp4:locator_length',notes)
+            f,notes=M.observe_video(acct,row(dict(ok,md5='nothex')),M.TOOLS_STR);self.assertEqual((f,notes),([],[]))  # malformed declared MD5: refused
             f,notes=M.observe_video(acct,row(dict(ok,length=str(len(h264)+1))),M.TOOLS_STR);self.assertEqual(f,[]);self.assertIn('video.mp4:size_differs',notes)
             f,notes=M.observe_video(acct,row({}),M.TOOLS_STR);self.assertEqual((f,notes),([],[]))  # nothing declared -> nothing admitted
             os.link(d/(st+'.mp4'),acct/'other.mp4');f,notes=M.observe_video(acct,row(ok),M.TOOLS_STR);self.assertEqual(f,[]);self.assertIn('video.mp4:unsafe_inode',notes);os.unlink(acct/'other.mp4')
@@ -131,6 +135,11 @@ class T(unittest.TestCase):
             self.assertEqual([(v['role'],v['disp']) for v in f],[('video_original',0),('video_compatible',1)]);self.assertEqual(f[0]['proof']['name'],st+'_raw.mp4')
             self.assertEqual(f[1]['valid']['video_codec'],'h264');self.assertEqual(f[1]['valid']['original_sha256'],f[0]['sha']);self.assertEqual((f[1]['meta']['width'],f[1]['meta']['height']),(98,66))
             g,_=M.observe_video(acct,row(dict(ok,rawmd5=hashlib.md5(hevc).hexdigest(),rawlength=str(len(hevc)))),M.TOOLS_STR);self.assertEqual(g[1]['sha'],f[1]['sha'])  # reproducible
+            f,notes=M.observe_video(acct,row(dict(ok,rawmd5='0'*32,rawlength=str(len(hevc)))),M.TOOLS_STR)  # md5-exact beats a locator_length raw
+            self.assertEqual([(v['role'],v['disp']) for v in f],[('video_original',1)]);self.assertEqual(f[0]['proof']['kind'],'videomsg_md5_length');self.assertEqual(f[0]['proof']['name'],st+'.mp4')
+            f,notes=M.observe_video(acct,row(dict(ok,md5='0'*32,rawmd5='0'*32,rawlength=str(len(hevc)))),M.TOOLS_STR)  # raw wins within the locator_length tier; transcode kind follows the tier
+            self.assertEqual([(v['role'],v['disp']) for v in f],[('video_original',0),('video_compatible',1)])
+            self.assertEqual(f[0]['proof']['kind'],'videomsg_locator_length');self.assertEqual(f[0]['proof']['name'],st+'_raw.mp4');self.assertEqual(f[1]['proof']['kind'],'videomsg_locator_length_transcoded')
             self.assertTrue(M.is_video((None,)*8+(43,)));self.assertFalse(M.is_video((None,)*8+(3,)))
     def test_silk_structure(self):
         pk=lambda b:len(b).to_bytes(2,'little')+b
