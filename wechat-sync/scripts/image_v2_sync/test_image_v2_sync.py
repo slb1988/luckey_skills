@@ -148,6 +148,14 @@ class T(unittest.TestCase):
         self.assertEqual(M.silk_packets(b'#!SILK_V3'+pk(b'y'*5)),1)
         for bad in (ok.replace(b'\n',b''),ok[:-3],b'#!SILK_V3',b'RIFF'+ok,ok+b'\x00'):
             with self.assertRaises(ValueError):M.silk_packets(bad)
+    def test_playable_video_skip_guard(self):
+        # plan skips observe_video when the message already has a playable linked video (adds would be [] anyway);
+        # the predicate must be exactly the adds decision's one: a displayable iso_bmff among linked assets.
+        A=lambda fmt,disp:(None,None,fmt,None,None,None,disp)
+        self.assertTrue(M.playable_video({'media_assets':[A('jpeg',1),A('iso_bmff',1)]}))
+        self.assertFalse(M.playable_video({'media_assets':[A('iso_bmff',0)]}))  # registered but not playable
+        self.assertFalse(M.playable_video({'media_assets':[A('jpeg',1)]}))
+        self.assertFalse(M.playable_video({'media_assets':[]}))
     def test_variant_hardlinks(self):
         with tempfile.TemporaryDirectory(dir='/Volumes/Data/wechat-sync/collector/work/tmp') as t:
             d=Path(t);s='a'*32;(d/(s+'.dat')).write_bytes(b'x'*10);os.link(d/(s+'.dat'),d/(s+'_h.dat'))

@@ -205,6 +205,12 @@ def prove(kv,role,plain,tools):
     if pf is None:return None,'not_declared'
     pf['variant']=role;return (plain,fmt,meta,pf),None
 
+def playable_video(base):
+    """The message already has a linked browser-playable video asset. observe_video would double-transcode any
+    local HEVC only for the item to be dropped as no_gain (adds=[] when playable); skip that work up front.
+    Same predicate the adds decision uses, so plan output is unchanged."""
+    return any(a[6] and a[2]=='iso_bmff' for a in base['media_assets'])
+
 def observe(acct,keys,row,n,tools):
     """All proven displayable variants of one message from its exact local files."""
     kv=decl(row);st_name=stem(row[11]);require(st_name==stem(n[11]),'canonical/native locator differ')
@@ -514,11 +520,12 @@ def plan(evidence,scope):
             legacy=m.execute('select source,generation,table_name,local_id from messages where conversation=? and server_id=?',(row[5],row[4])).fetchall()
             if legacy not in ([],[tuple(pk)]):skipped.append(dict(pk=pk,reason='ambiguous_media_identity'));continue
             base=idx.scope(m,pk);par=parent_any(t,m,ident,row[8])
+            if video and playable_video(base):skipped.append(dict(pk=pk,reason='no_gain'));continue
             try:found,notes=observe(acct,keys,row,n,tools) if image else observe_voice(shards,row) if voice else observe_video(acct,row,tools) if video else observe_file(acct,row)
             except ValueError as ex:skipped.append(dict(pk=pk,reason='locator:'+str(ex)[:80]));continue
             linked={e[4] for e in base['message_media']}
             oldpx=max((a[4]*a[5] for a in base['media_assets'] if a[6] and a[2] in ('jpeg','png','gif','webp') and a[4]>0 and a[5]>0),default=0)
-            playable=any(a[6] and a[2]=='iso_bmff' for a in base['media_assets'])
+            playable=playable_video(base)
             if image:adds=[v for v in found if v['sha'] not in linked and v['meta']['width']*v['meta']['height']>oldpx]
             elif voice:adds=[] if base['message_media'] or base['voice_links'] else found
             elif video:adds=[] if playable else [v for v in found if v['sha'] not in linked]

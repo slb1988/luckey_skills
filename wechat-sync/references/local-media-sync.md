@@ -94,6 +94,7 @@ V2 解密规则：
 - 微信本机保存的 CDN 缩略图常与 `cdnthumbwidth/height` 声明的像素不同（例如声明 488×469，实际 218×210；或声明 120×45，实际 240×92），但字节数与 `cdnthumblength` 完全一致。原规则把它们全拒了，网页显示“未关联”。现在按 `thumbnail_length` 证明（字节精确 + 宽高比一致）。2026-12-11 首次放行时 pending 范围补了 582 张。
 - 用户在微信里手动补下载老视频后：pending 只扫 outbox 等待任务，历史消息要用 `conversation:<id>` 范围重证。手动下载的 mp4 常是重封装文件（字节数与声明一致、MD5 不同）或声明缺 MD5，`videomsg_locator_length` 收编；字节数不符的仍是压缩版/不完整，拒绝。2026-12-11 首次放行收编 102 条。
 - `production_outbox` 不覆盖的历史媒体比预想多：一个大群 conversation 范围一次补了 17,407 项。排查“网页里少了媒体”时先跑该会话的 conversation 范围 plan，不要只看 pending。
+- plan 对「已有可播视频链接」的消息不再做无效双转码：disp 批量修正后这类消息可达数百条，旧逻辑会逐条转码再按 no_gain 丢弃（18k 消息的群 plan 超 40 分钟跑不完）。现在先用与 adds 判定相同的 `playable_video(base)` 谓词提前跳过（产出与旧逻辑一致，2026-12-12 release）；该群 plan 降到约 17 分钟。
 - 已注册资产的 `displayable` 可能是历史保守判定（同 SHA、同尺寸，ffprobe 实测 H.264/AAC 可播却登记 0）。plan 撞 `registered asset conflict` 时先诊断元数据哪一项漂移；仅 disp 0→1 且实测兼容的，用生产 writable 通道在锁内修正并留证，不要放宽 require。2026-12-11 已按此批量修正：全库 1,083 个 disp=0 视频资产中 747 个实测 H.264/yuv420p+AAC 可播并修正（证据 `validation/asset-disp-fix-20261211-4/`），336 个 HEVC/mpeg4 实测不可播维持 disp=0。token 只读 receipts，该修正不影响 checkpoint。
 - 发布期间禁止并行重读流量：`all-current-messages.sqlite3` 是 rollback journal（非 WAL），写连接 timeout=0，check_conversation 的长读事务或 check_page 的高并发 API 拉取都会让 publish 的 commit 立刻 `database is locked`。中断后 sync_all 的 media_resume 会用同一 plan --recover 自动完成，不要重 plan。
 - sync_all 的 collect 前置会拒绝存在 `stop.request` 的状态。采集器正常停止后该文件会残留（`start()` 自己会 unlink 它）：先用 status 佐证进程已停、无错误、锁空闲、文件 mtime 与 stopped_at 一致，确认是已兑现的停止请求后删除再跑；不是绕 guard，是清除已消费的指令。
