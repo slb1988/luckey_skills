@@ -36,15 +36,22 @@ def positive(x):
     return type(x) is int and 0 < x < 2**63
 
 
-def snapshot(session):
-    """Keep only exact rows, never reconstruct unread by taking the last N."""
+def snapshot(session, peers=None):
+    """An empty tuple means a verified zero badge, not an absent or invalid row."""
     frozen, skipped = {}, Counter()
+    params = () if peers is None else tuple(peers)
+    where = 'unread_count>0'
+    if peers is not None:
+        if not params:
+            return frozen, skipped
+        check(len(params) == len(set(params)) <= 800 and all(GROUP.fullmatch(p) for p in params))
+        where = 'username COLLATE BINARY IN (' + ','.join('?' for _ in params) + ')'
     session.execute('BEGIN')
     try:
-        rows = session.execute("""
+        rows = session.execute(f"""
             SELECT username, unread_count, unread_first_msg_srv_id
-              FROM SessionTable WHERE unread_count>0 AND is_hidden=0
-               AND username GLOB '*@chatroom' LIMIT 801""")
+              FROM SessionTable WHERE {where} AND is_hidden=0
+               AND username GLOB '*@chatroom' LIMIT 801""", params)
         check(len(rows) <= 800)
         seen, total = set(), 0
         for r in rows:
@@ -52,7 +59,7 @@ def snapshot(session):
             if not isinstance(peer, str) or not GROUP.fullmatch(peer):
                 skipped['unconfirmed_group'] += 1
                 continue
-            check(peer not in seen and positive(count))
+            check(peer not in seen and (positive(count) or (peers is not None and type(count) is int and count == 0)))
             seen.add(peer)
             total += count
             check(total <= LIMIT)
@@ -66,6 +73,12 @@ def snapshot(session):
                 (names[0]['id'], count + 1))
             ids = tuple((m['server_id'], m['local_id'], m['create_time']) for m in unread)
             anchor = r['unread_first_msg_srv_id']
+            if count == 0:
+                if not ids and anchor in (None, 0):
+                    frozen[peer] = ()
+                else:
+                    skipped['ambiguous_zero'] += 1
+                continue
             if not ids:
                 skipped['no_list'] += count
                 continue
@@ -79,6 +92,28 @@ def snapshot(session):
         return frozen, skipped
     finally:
         session.execute('ROLLBACK')
+
+
+def unread_progress(frozen, current, peers):
+    """Counts refer to the original IDs. Incoming messages cannot cancel a decrease."""
+    counts = dict(groups=0, unchanged_groups=0, cleared_groups=0, unknown_groups=0,
+                  original_ids=0, remaining_ids=0, removed_ids=0, unknown_ids=0, new_ids=0)
+    for peer in peers:
+        before = {sid: (lid, ts) for sid, lid, ts in frozen[peer]}
+        after = {sid: (lid, ts) for sid, lid, ts in current.get(peer, ())}
+        counts['groups'] += 1
+        counts['original_ids'] += len(before)
+        common = before.keys() & after.keys()
+        if peer not in current or any(before[sid] != after[sid] for sid in common):
+            counts['unknown_groups'] += 1
+            counts['unknown_ids'] += len(before)
+            continue
+        counts['unchanged_groups'] += before == after
+        counts['cleared_groups'] += not after
+        counts['remaining_ids'] += len(common)
+        counts['removed_ids'] += len(before) - len(common)
+        counts['new_ids'] += len(after) - len(common)
+    return counts
 
 
 def stamp(frozen):
@@ -206,11 +241,13 @@ def summary(states):
     return dict(Counter(('image_' if k[2] == 3 else 'video_') + v[0] for k, v in states.items()))
 
 
-def watch(account, files, before, seconds):
+def watch(account, files, before, seconds, on_sample=None):
     finish = time.monotonic() + seconds
     previous = before
     while True:
         time.sleep(max(0, min(2, finish - time.monotonic())))
+        if on_sample is not None:
+            on_sample()
         latest = sample(account, files)
         if latest != previous:
             report(stage='change', metadata_changes=sum(latest[k] != previous[k] for k in files),
@@ -247,24 +284,42 @@ def local_list(db, states, times):
         print(f'{i:2d}  图 {counts[3]:3d}  视频 {counts[43]:3d}  最近 {date}  {label}', flush=True)
 
 
+class UnboundSession(Exception):
+    pass
+
+
 def real_pid(session_path):
-    proc = subprocess.run(['/usr/bin/pgrep', '-x', 'WeChat'], capture_output=True, timeout=4)
-    check(proc.returncode == 0 and len(proc.stdout.splitlines()) == 1)
-    pid = int(proc.stdout)
-    lsof = subprocess.run(['/usr/sbin/lsof', '-nP', '-F', 'p', '-a', '-p', str(pid),
-                           str(session_path), str(session_path) + '-wal', str(session_path) + '-shm'],
-                          capture_output=True, timeout=8)
-    check(('p' + str(pid)).encode() in lsof.stdout.splitlines())
-    return pid
+    try:
+        proc = subprocess.run(['/usr/bin/pgrep', '-x', 'WeChat'], capture_output=True, timeout=4)
+        if proc.returncode != 0 or len(proc.stdout.splitlines()) != 1:
+            raise UnboundSession
+        pid = int(proc.stdout)
+        # A cached db, a helper process or a leftover shared-memory file is not a live account.
+        opened = subprocess.run(['/usr/sbin/lsof', '-nP', '-Fpf', '-a', '-p', str(pid), str(session_path)],
+                                capture_output=True, timeout=8)
+        rows = opened.stdout.splitlines()
+        if (pid <= 0 or opened.returncode or rows[:1] != [f'p{pid}'.encode()]
+                or not any(re.fullmatch(rb'f[0-9]+', row) for row in rows[1:])):
+            raise UnboundSession
+        return pid
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        raise UnboundSession from exc
 
 
-def try_one(session_path, peers, probe=False):
+def ensure_bound(session_path, pid, generation, fingerprint):
+    if real_pid(session_path) != pid or fingerprint(session_path) != generation:
+        raise UnboundSession
+
+
+def try_one(session_path, peers, probe=False, *, expected_pid=None):
     if not peers:
         return 'no_eligible_group', None
     check(len(peers) == len(set(peers)) <= 800 and all(GROUP.fullmatch(p) for p in peers))
     runner = Path(__file__).resolve().with_name('unread_groups_ax.swift')
     check(runner.is_file() and not runner.is_symlink())
     pid = real_pid(session_path)
+    if expected_pid is not None and pid != expected_pid:
+        raise UnboundSession
     request = {'pid': pid, 'groups': peers, 'probe': probe}
     try:
         res = subprocess.run(['/usr/bin/swift', str(runner)], input=json.dumps(request).encode(),
@@ -310,6 +365,7 @@ def run(args):
                   and account.name == profile['account'] and profile['root'] == str(ROOT)
                   and profile['source'] == cfg['output'] == str(core.path_ok(SOURCE)))
             session_path = native_file(base / 'session/session.db', base)
+            pid = real_pid(session_path)
             names = [pair[0] for pair in profile['canonical_sources']]
             with closing(core.ro(SOURCE)) as db:
                 registered = {r[0] for r in db.execute('SELECT source FROM sources')}
@@ -327,8 +383,9 @@ def run(args):
                 found = headers(base, paths, frozen, lambda p: wx.Connection(p, key, readonly=True), fingerprint)
             finally:
                 del key
-            after, _ = snapshot(conn)
-            check(fingerprint(session_path) == session_gen and stamp(frozen) == frozen_sha)
+            after, _ = snapshot(conn, frozen)
+            ensure_bound(session_path, pid, session_gen, fingerprint)
+            check(stamp(frozen) == frozen_sha)
             files = bind_targets(media, account, frozen, after, found, skipped)
             before = sample(account, files)
             report(stage='frozen', groups_with_ids=len(frozen), unread_ids=sum(map(len, frozen.values())),
@@ -341,31 +398,50 @@ def run(args):
             if args.try_one or args.probe_ui:
                 report(stage='navigation', state='no_eligible_group', eligible_groups=0)
             return
+        tracked = target_order(before)
+        last_progress = unread_progress(frozen, frozen, tracked)
+        last_version = None
+
+        def recheck(force=False):
+            nonlocal last_progress, last_version
+            ensure_bound(native_file(session_path, base), pid, session_gen, fingerprint)
+            version = conn.execute('PRAGMA data_version')[0]['data_version']
+            if not force and version == last_version:
+                return
+            current, _ = snapshot(conn, tracked)
+            progress = unread_progress(frozen, current, tracked)
+            if force or progress != last_progress:
+                report(stage='unread', **progress)
+            last_progress, last_version = progress, version
+            return current
+
         start = before
         state, target = None, None
         if args.try_one or args.probe_ui:
             if args.try_one:
-                start, stable = watch(account, files, before, 20)
+                start, stable = watch(account, files, before, 20, recheck)
             else:
                 stable = set(before)
-            current, _ = snapshot(conn)
-            check(fingerprint(native_file(session_path, base)) == session_gen)
+            current = recheck(force=True)
             peers = eligible_groups(frozen, current, before, start, stable)
-            state, target = try_one(session_path, peers, args.probe_ui)
+            state, target = try_one(session_path, peers, args.probe_ui, expected_pid=pid)
             report(stage='navigation', state=state, eligible_groups=len(peers))
             if target:
                 report(stage='target_before', local_candidates=summary({k:v for k,v in start.items() if k[0]==target}))
         may_have_acted = target is not None or (args.try_one and state == 'unknown_result_no_retry')
         seconds = max(args.watch, 20 if may_have_acted else 0)
         if seconds:
-            end, stable = watch(account, files, start, seconds)
+            if not (args.try_one or args.probe_ui):
+                recheck(force=True)
+            end, stable = watch(account, files, start, seconds, recheck)
+            current = recheck(force=True)
             improved = {k for k in gaps(start) & stable if end[k][0] in ('normal','hd','mp4','raw')}
             report(stage='observed', seconds=seconds, local_candidates=summary(end),
                    stable_new_candidates=len(improved), gap_groups=len(target_order(end)))
             if target:
-                current, _ = snapshot(conn)
-                check(fingerprint(native_file(session_path, base)) == session_gen)
-                report(stage='target_after', unread_list_changed=current.get(target) != frozen[target],
+                result = unread_progress(frozen, current, [target])
+                changed = None if result['unknown_groups'] else not result['unchanged_groups']
+                report(stage='target_after', unread_list_changed=changed, unread=result,
                        stable_new_candidates=sum(k[0] == target for k in improved),
                        local_candidates=summary({k:v for k,v in end.items() if k[0]==target}))
         if state in ('unknown_result_no_retry', 'press_failed', 'pressed_unconfirmed'):
@@ -378,7 +454,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--read-unread', action='store_true', required=True, help='once, using the authorized collector account')
     parser.add_argument('--local-list', action='store_true', help='show group labels on an interactive local terminal only')
-    parser.add_argument('--watch', type=int, default=0, metavar='SECONDS')
+    parser.add_argument('--watch', type=int, default=0, metavar='SECONDS',
+                        help='watch original unread IDs and matching local media for up to 900 seconds')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--probe-ui', action='store_true', help='inspect AX target availability without switching chats')
     mode.add_argument('--try-one', action='store_true', help='allow at most one verified unread group to be opened (may clear its unread badge)')
@@ -389,6 +466,9 @@ def main():
     os.umask(0o077)
     try:
         return run(args) or 0
+    except UnboundSession:
+        report(stage='stopped', reason='live_account_not_verified', retry=False)
+        return 4
     except Exception as error:
         report(stage='stopped', reason=type(error).__name__, retry=False)
         return 1

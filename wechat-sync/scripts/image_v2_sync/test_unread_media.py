@@ -67,6 +67,66 @@ class TestUnread(unittest.TestCase):
         self.assertEqual(refused['no_list'], 25)
         self.assertEqual(refused['partial_or_ambiguous'], 6)
 
+    def test_whitelist_recheck_distinguishes_confirmed_zero_and_missing(self):
+        self.s.group(ROOM, [SID])
+        self.s.group(OTHER, [SID+1])
+        frozen, _ = u.snapshot(self.s)
+        self.s.db.execute('delete from SessionUnreadListTable_1 where username_id=1')
+        self.s.db.execute('update SessionTable set unread_count=0,unread_first_msg_srv_id=0 where username=?', (ROOM,))
+        now, _ = u.snapshot(self.s, [ROOM])
+        self.assertEqual(now, {ROOM: ()})
+        self.assertEqual(u.unread_progress(frozen, now, [ROOM])['cleared_groups'], 1)
+        self.s.db.execute('update SessionTable set is_hidden=1 where username=?', (ROOM,))
+        now, _ = u.snapshot(self.s, [ROOM])
+        progress = u.unread_progress(frozen, now, [ROOM])
+        self.assertEqual((progress['unknown_ids'], progress['removed_ids']), (1, 0))
+        self.assertRaises(ValueError, u.snapshot, self.s, ['gh_example'])
+
+    def test_zero_with_stale_details_is_not_success(self):
+        self.s.group(ROOM, [SID])
+        frozen, _ = u.snapshot(self.s)
+        self.s.db.execute('update SessionTable set unread_count=0,unread_first_msg_srv_id=0')
+        now, skipped = u.snapshot(self.s, frozen)
+        self.assertEqual(skipped['ambiguous_zero'], 1)
+        progress = u.unread_progress(frozen, now, [ROOM])
+        self.assertEqual((progress['unknown_groups'], progress['cleared_groups']), (1, 0))
+        self.assertFalse(self.s.db.in_transaction)
+
+    def test_incoming_can_mask_badge_changes(self):
+        before = {ROOM: ((SID, 1, T), (SID+1, 2, T))}
+        now = {ROOM: ((SID+1, 2, T), (SID+2, 3, T+1))}
+        info = u.unread_progress(before, now, [ROOM])
+        self.assertEqual((info['removed_ids'], info['remaining_ids'], info['new_ids']), (1, 1, 1))
+        self.assertFalse(info['unchanged_groups'] or info['cleared_groups'])
+        now[ROOM] = ((SID, 5, T),)
+        info = u.unread_progress(before, now, [ROOM])
+        self.assertEqual((info['unknown_ids'], info['removed_ids']), (2, 0))
+
+    def test_binding_requires_the_actual_open_db(self):
+        pid = SimpleNamespace(returncode=0, stdout=b'42\n')
+        for status, raw, ok in [(0,b'p42\nf15\n',True),(1,b'p42\nf15\n',False),
+                                (0,b'p42\n',False),(0,b'p5\nf12\n',False),(0,b'p42\nfmem\n',False)]:
+            with self.subTest(raw=raw, status=status), patch.object(u.subprocess, 'run', side_effect=[
+                    pid, SimpleNamespace(returncode=status, stdout=raw)]) as call:
+                if ok:
+                    self.assertEqual(u.real_pid('/offline/session.db'), 42)
+                else:
+                    self.assertRaises(u.UnboundSession, u.real_pid, '/offline/session.db')
+                args = call.call_args.args[0]
+                self.assertEqual(args[-1], '/offline/session.db')
+                self.assertNotIn('/offline/session.db-shm', args)
+
+    def test_disconnected_while_watching_or_before_navigation(self):
+        with patch.object(u, 'real_pid', return_value=55), patch.object(u.subprocess, 'run') as app:
+            self.assertRaises(u.UnboundSession, u.try_one, None, [ROOM], expected_pid=54)
+            self.assertRaises(u.UnboundSession, u.ensure_bound, None, 55, 'old', lambda _: 'new')
+            app.assert_not_called()
+        with patch.object(u.time, 'sleep'), patch.object(u, 'sample') as stat:
+            def disconnected():
+                raise u.UnboundSession
+            self.assertRaises(u.UnboundSession, u.watch, None, {}, {}, 2, disconnected)
+            stat.assert_not_called()
+
     def test_exact_join_not_message_text_or_local_id_only(self):
         self.s.db.executemany(f'INSERT INTO {TABLE} VALUES(?,?,?,?,?)', [
             (1, SID, (5 << 32) | 43, T, b'locator'),
@@ -87,6 +147,26 @@ class TestUnread(unittest.TestCase):
         files = u.bind_targets(None,None,frozen,{ROOM:frozen[ROOM]},found,skipped)
         self.assertFalse(files)
         self.assertEqual(skipped, {'moved':1,'unmatched_or_conflicting':1})
+
+    def test_badge_clear_and_new_file_are_independent(self):
+        self.s.group(ROOM, [SID])
+        frozen, _ = u.snapshot(self.s)
+        before = {PHOTO: ('thumbnail', ())}
+        hd = {PHOTO: ('hd', (('hd', 5, 13000, 678),))}
+        seen = []
+
+        def observe_unread():
+            current, _ = u.snapshot(self.s, frozen)
+            seen.append(u.unread_progress(frozen, current, [ROOM])['cleared_groups'])
+
+        self.s.db.execute('update SessionTable set unread_count=0,unread_first_msg_srv_id=0')
+        self.s.db.execute('delete from SessionUnreadListTable_1')
+        with patch.object(u.time, 'monotonic', side_effect=[0,0,2,2,4,4,6]), patch.object(u.time, 'sleep'), \
+                patch.object(u, 'report'), patch.object(u, 'sample', side_effect=[before,hd,hd]):
+            end, stable = u.watch(None, {PHOTO:None}, before, 6, observe_unread)
+        self.assertEqual(seen, [1,1,1])
+        self.assertEqual(end, hd)
+        self.assertEqual(u.gaps(before) & stable, {PHOTO})
 
     def test_video_priority_and_preaction_change(self):
         frozen = {ROOM: ((SID,1,T),), OTHER: ((SID,2,T),)}
