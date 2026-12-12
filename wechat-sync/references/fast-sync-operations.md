@@ -10,6 +10,13 @@
 4. fast active 后原 update/full 不能绕 guard。`reconcile_required` 不自动切 full、不删除 marker、不重置 receipt；先诊断身份、代际、schema、checkpoint 与事务，再决定经审查且另获许可的全量 reconciliation。
 5. 新增附件独立验收：消息已提交、旧媒体仍在、outbox 已生成，都不证明新附件可用。outbox 只是持久待办，prepare 不是导入；原生音视频的索引/获取/解码/映射/播放中未实现或未授权部分仍未完成，不擅自启用或扩读敏感索引。
 
+## inode 漂移：重启/重挂载后的 reconcile_required
+
+- checkpoint 在 `initialize_baseline` 时记录源库与目标库的 `[st_dev, st_ino]`；`publish_delta` 每次开始逐字节比对且**只读不写**：成功提交只更新 source/last/anchor/page_round，无事件时提前返回，两条路径都不刷新 inode。因此任何系统重启或 Data 卷重挂载（st_dev 变、st_ino 不变）都会让下一次消息发布报 `target/source inode drift`，且 noop 发布不能自愈。
+- 良性漂移的诊断组合：两库 st_ino 与 checkpoint 一致、卷 UUID 不变（`diskutil info`）、`kern.boottime` 显示新近启动、witness 账本首尾衔接。若 st_ino 变了则是文件被替换，必须停写排查，不能按良性处理。
+- 现行已发布代码**没有重挂基线的维护通道**：`--mode full` 被 `legacy_guard` 拒绝（fast 生命周期激活），删 marker/重置 receipt 均禁止；需按 witnessed upgrade 补维护入口。补齐前，重启后的消息发布会一直拒绝，应作为已知开放项交接，不要尝试自动降级。
+- 媒体发布通道（`media_lifecycle.assert_current`）不校验 inode，只核对 source state、schema digest 与 media token；重启后媒体 plan/publish/verify 及网页读取均不受影响。
+
 ## 会话范围与进度
 
 正式归档按**消息所属会话 ID**决定是否入档，不看昵称、发送者或正文。采集、发布和迁移共用正式目录 `archive_scope.py` 的判定；网页参数 `exclude_official` 只筛列表，不改变归档范围。
@@ -20,6 +27,8 @@
 | 源表尚未解析出会话 ID | 采集端不读该表消息，不推进该表的消息或复核游标，只延后重试；同分片的已识别会话继续处理。暂缓不等于已排除。 |
 
 变更范围时，用“排除事件与普通事件混排”和“未识别表在正常表之前”验证这两种进度。上线以 `production_deploy.py` 的 `check_scope` 为准：检查点中的范围摘要要与运行代码一致，最新发布回执也要与该检查点的摘要一致。仅安装代码或看到网页条数减少，都不能证明策略已生效。
+
+对比采集库与发布库计数时：同一会话的消息表按分片拆在 `message_0..N.db`，同一 `(conversation, server_id)` 可在多个分片源中重复出现（跨分片重复行字节相同）；必须先按 server_id 去重再比。采集库总条数减发布库总条数**不是**未发布积压（含跨分片重复与已排除官方号事件）；判断积压以 checkpoint `last` 与采集 `change_sequence` 为准。
 
 ## 长任务与中断：先认定阶段，不盲重试
 

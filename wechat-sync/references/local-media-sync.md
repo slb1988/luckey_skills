@@ -104,6 +104,10 @@ V2 解密规则：
 - check_page 对 40 万条级超大群不可行（数据层需逐文件 HTTP 取回、页面层滚动轮次远超上限）；`--check` 选近期活跃、数千条级的会话即可覆盖两层，不代表全库逐会话复验。
 - 同步后要把仍未关联的媒体列给用户手动处理时，用 `unresolved_report.py <本轮 media 目录>/skipped.jsonl <本轮 sync 目录>`，生成逐条和按会话汇总两份 CSV（UTF-8 BOM，Excel 可直接打开）。CSV 含私人会话名，只放在 validation 下。
 
+## 图片质量层级与“缩略图级”口径
+
+归档 role 的质量语义：`hd_variant` = 已证明的原图/高清；`decoded_variant_unproven_original`、`image_variant_original_not_asserted` = 可显示且常大于缩略图、但未证明为原图；`thumbnail` = 缩略图；`v2_encrypted_original`/`v2_wxgf_container` 不可显示。判断一条图片“只有缩略图”必须按像素比较（最大可显示变体的像素是否等于缩略图），**不能按“没有 hd_variant”统计**——那会把有更大可显示变体的图片误报成缩略图级（某 1.5k 图的会话曾因此误报 1,516 张，按像素口径实际 801 张）。`check_conversation.py` 输出的 `images_with_large` / `images_thumbnail_only` 就是像素口径，直接引用它，不自造指标。
+
 ## 无法从本机恢复的情况
 
 本机只有缩略图（微信没下载过大图）、`msg/video` 下没有该视频（微信没下载过），或者 VoiceInfo 中没有对应行时，如实报告“本机没有”，不要放大缩略图冒充原图，也不要按时长去猜配。
