@@ -12,6 +12,7 @@
 | `check_conversation.py` | 数据层检查：源 vs 正式库 vs API，并逐个文件校验 HTTP SHA 和解码 |
 | `unresolved_report.py` | 把本轮 media plan 仍未关联的消息导出成 CSV（逐条 + 按会话汇总），供用户在微信里手动下载 |
 | `check_page.cjs` | 页面检查：用 headless Chrome 真实渲染并对照 API |
+| `unread_media.py` / `unread_groups_ax.swift` | 单次群聊未读媒体缺口检查、冻结后跟踪；可选仅精确匹配的一个群聊导航，见[使用边界](../../references/local-media-sync.md#群聊未读媒体检查) |
 | `release_support/` | 发布用的 `witnessed_transition.py`、`install_primitives.py` |
 
 固定 Python：`/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3`。
