@@ -1,9 +1,9 @@
 """One user-requested sync, run end to end in order (never scheduled):
-  collect (until two fresh polls report no backlog by default) -> verified stop -> sync_once publish -> idempotence
+  collect (new arrivals since the last captured row per table by default) -> verified stop -> sync_once publish -> idempotence
   -> local media for the scope (pinned production image_v2_sync.py: images/HD, files, voice) -> checks.
 
   PY=<fixed Violoop python>; "$PY" sync_all.py [--media-scope pending|conversation:<id>|none]
-        [--check <conversation_id> ...] [--max-polls N] [--no-collect]
+        [--check <conversation_id> ...] [--include-history [--max-polls N] | --no-collect]
 Evidence: /Volumes/Data/wechat-sync/validation/sync-<random>/ (+ -media sibling). Exit 1 on any refusal or check failure.
 """
 import sys, os, argparse, tempfile, subprocess
@@ -22,8 +22,10 @@ def poll_limit(value):
     if n<2:raise argparse.ArgumentTypeError('at least two polls required')
     return n
 
-ARGS.add_argument('--max-polls',type=poll_limit,help='explicit partial sync limit (>=2); default: collect until caught up')
-ARGS.add_argument('--no-collect',action='store_true')
+ARGS.add_argument('--max-polls',type=poll_limit,help='explicit bounded history collection (>=2)')
+MODE=ARGS.add_mutually_exclusive_group()
+MODE.add_argument('--include-history',action='store_true',help='also drain the original historical cursors')
+MODE.add_argument('--no-collect',action='store_true')
 POLL_STALL_SECONDS=45*60
 A=ARGS.parse_args() if __name__=='__main__' else None
 OUT=Path(tempfile.mkdtemp(prefix='sync-',dir=ROOTPATH/'validation')) if __name__=='__main__' else None
@@ -110,7 +112,60 @@ def safe_error(exc):
     if isinstance(exc,(AssertionError,RuntimeError,ValueError)) and msg and len(msg)<160 and all(c.isascii() and (c.isalnum() or c in ' ._-:;') for c in msg):return msg
     return type(exc).__name__
 
-def collect():
+def collection_mode(args):
+    if args.no_collect:return 'none'
+    if args.include_history or args.max_polls is not None:return 'history'
+    return 'latest'
+
+
+def collect_latest(before):
+    import latest_messages as latest
+    account=bound()
+    require(idle_collector(cli.get_status()) and not cli._children, 'worker not idle')
+    stable=polls=0
+    last=time.time()
+    high=before['high']
+    deadline=time.monotonic()+POLL_STALL_SECONDS
+    cancelled=False
+
+    def request_stop(*_):
+        nonlocal cancelled
+        cancelled=True
+
+    def check():
+        if cancelled or (WORKER.parent/'stop.request').exists():raise RuntimeError('latest collection cancelled')
+        if time.monotonic()>=deadline:raise RuntimeError('collector stalled: no fresh poll for 45 minutes')
+        require(shutil.disk_usage(ROOT).free>12*1024**3,'disk reserve low')
+
+    with contextlib.ExitStack() as stack:
+        # Observe cancellation between batches, never mid-witness commit.
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            stack.callback(signal.signal,sig,signal.signal(sig,request_stop))
+        check()
+        engine,expected,state=stack.enter_context(latest.session(account,before['checkpoint']))
+        stage('collector_started',pid=state['pid'],mode='latest')
+        while stable<2:
+            observed=latest.poll(engine,expected,check)
+            require(not observed['errors'] and type(observed['catching_up']) is bool
+                    and observed['last_poll']>last and observed['sources']==before['shards']
+                    and observed['change_sequence']==high+observed['changes_this_poll'],'latest poll drift')
+            state.update(observed)
+            cli.write_json(WORKER.parent/'status.json',state)
+            high=state['change_sequence'];last=state['last_poll']
+            polls+=1;stable=0 if state['catching_up'] else stable+1
+            stage('poll',poll=polls,mode='latest',high=high,changes=state['changes_this_poll'],
+                  messages=state['messages'],deferred=state['scope_deferred_this_poll'],
+                  catching_up=state['catching_up'],errors=0)
+            deadline=time.monotonic()+POLL_STALL_SECONDS
+            if stable<2:time.sleep(3)
+        check()
+    stopped=status()
+    require(stopped==state and stopped['state']=='stopped' and not cli.running(cli.HOME),'latest stop not verified')
+    stage('collector_stopped',polls=polls,mode='latest',high=high,errors=0,caught_up=True)
+    return high,True,polls
+
+
+def collect_history():
     old=cli.get_status()
     require(idle_collector(old),'worker not idle')
     require(not cli._children and not (WORKER.parent/'stop.request').exists(),'existing worker lifecycle request')
@@ -256,8 +311,11 @@ def main():
     # Results a crashed earlier run collected but never published: publish them first (guarded entry; no-op otherwise).
     pre,_=publish('pending_publish')
     before=preflight();stage('preflight',**brief(before))
-    if A.no_collect:high,caught,polls=before['high'],None,0;stage('collect_skipped')
-    else:high,caught,polls=collect();audit_stop(before,high)
+    mode=collection_mode(A)
+    if mode=='none':high,caught,polls=before['high'],None,0;stage('collect_skipped')
+    else:
+        high,caught,polls=collect_latest(before) if mode=='latest' else collect_history()
+        audit_stop(before,high)
     pub,pages=publish('publish')
     require(pub['events']==high-before['high'] and (not pub['changed'] or (pub['start']==before['high'] and pub['head']==pub['last']==high)),'publish did not match stopped waterline')
     after=preflight()
@@ -270,7 +328,9 @@ def main():
     jobs=check_jobs(pages,before['high'],high) if pages else []
     media=run_media() if A.media_scope!='none' else dict(state='skipped')
     checks=run_checks()
-    result=dict(evidence=str(OUT.relative_to(ROOT)),media=media,checks=checks,state='published_caught_up' if caught else 'published_increment' if polls else 'published_without_collect',collector_stopped=True,caught_up=caught,polls=polls,from_high=before['high'],to_high=high,events=pub['events'],pages=pub['pages'],counts=pub.get('counts',{}),before=before['summary'],after=after['summary'],no_op_verified=True,media_receipt_unchanged=True,outbox=jobs)
+    state={'none':'published_without_collect','latest':'published_latest',
+           'history':'published_caught_up' if caught else 'published_increment'}[mode]
+    result=dict(evidence=str(OUT.relative_to(ROOT)),media=media,checks=checks,collection_mode=mode,state=state,collector_stopped=True,caught_up=caught,polls=polls,from_high=before['high'],to_high=high,events=pub['events'],pages=pub['pages'],counts=pub.get('counts',{}),before=before['summary'],after=after['summary'],no_op_verified=True,media_receipt_unchanged=True,outbox=jobs)
     store_result('result.json',result);stage('complete',**result)
     if any(not (c['data_ok'] and c['page_ok']) for c in checks.values()):sys.exit(1)
 

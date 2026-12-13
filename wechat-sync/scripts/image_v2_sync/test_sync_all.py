@@ -1,5 +1,7 @@
 """Simulated collector and clock; no start, credentials, DB or production writes."""
 import sys
+import contextlib
+import sqlite3
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,6 +9,8 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync_all as sync
+import latest_messages as latest
+from sync_engine import SyncEngine
 
 
 class CollectionTests(unittest.TestCase):
@@ -48,9 +52,9 @@ class CollectionTests(unittest.TestCase):
         with patch.multiple(sync, cli=cli, idle_collector=lambda _: True, WORKER=worker,
                             time=clock, signal=Mock(), A=sync.ARGS.parse_args(args),
                             status=status, stage=Mock(), shutil=Mock(disk_usage=lambda _: disk)):
-            return sync.collect()
+            return sync.collect_history()
 
-    def test_default_continues_past_eight_polls_and_45_minutes(self):
+    def test_history_continues_past_eight_polls_and_45_minutes(self):
         self.assertEqual(self.collect([True] * 15 + [False, False]), (17, True, 17))
 
     def test_duplicate_status_does_not_count_and_backlog_resets_streak(self):
@@ -70,6 +74,120 @@ class CollectionTests(unittest.TestCase):
     def test_poll_error_never_counts_as_stable(self):
         with self.assertRaisesRegex(ValueError, "incomplete poll"):
             self.collect([False, 0])
+
+
+class LatestTests(unittest.TestCase):
+    def setUp(self):
+        self.store = sqlite3.connect(':memory:')
+        self.native = sqlite3.connect(':memory:')
+        self.addCleanup(self.store.close)
+        self.addCleanup(self.native.close)
+        self.store.row_factory = self.native.row_factory = sqlite3.Row
+        self.table = 'Msg_' + '0' * 32
+        self.native.execute(f'CREATE TABLE "{self.table}" (local_id INTEGER PRIMARY KEY,server_id INTEGER,'
+                            'local_type INTEGER,real_sender_id INTEGER,create_time INTEGER,message_content TEXT)')
+        self.store.executescript("""
+            CREATE TABLE messages(source,generation,table_name,local_id,server_id,conversation,sender,
+                create_time,message_type,content,decode_status,raw_json,fingerprint,deleted,first_seen,updated_at,
+                PRIMARY KEY(source,generation,table_name,local_id));
+            CREATE TABLE changes(sequence INTEGER PRIMARY KEY AUTOINCREMENT,observed_at,operation,
+                source,generation,table_name,local_id,payload_json);
+            CREATE TABLE checkpoints(high_id,scan_id);
+            INSERT INTO checkpoints VALUES(1,-1);
+        """)
+        def query(sql, params=()):
+            return [dict(r) for r in self.native.execute(sql, params)]
+        self.source = SimpleNamespace(generation='g', path='unused', db=SimpleNamespace(execute=query),
+                                      conversations={self.table:'peer'}, names={1:'self'})
+        self.engine = SyncEngine.__new__(SyncEngine)
+        self.engine.store = self.store
+        self.engine.batch = 500
+        self.enterContext(patch.object(latest, 'fingerprint', return_value='g'))
+
+    def insert(self, ids):
+        with self.native:
+            self.native.executemany(f'INSERT INTO "{self.table}" VALUES(?,?,1,1,100,?)',
+                                    [(i, i + 2**54, str(i)) for i in ids])
+
+    def read(self):
+        return latest.read_table(self.engine, 'shard', self.source, self.table, 'peer', 123)
+
+    def test_continue_from_record_not_history_or_current_native_max(self):
+        self.insert([1, 1000])
+        self.assertEqual(self.read(), (2, False))
+        self.insert([999, *range(1001, 1701)])
+        self.assertEqual(self.read(), (500, True))
+        self.assertEqual(self.store.execute('select max(local_id) from messages').fetchone()[0], 1500)
+        self.assertEqual(self.read(), (200, False))
+        self.assertEqual(self.read(), (0, False))
+        self.assertEqual(self.store.execute('select count(*) from messages').fetchone()[0], 702)
+        self.assertEqual(self.store.execute('select count(*) from changes').fetchone()[0], 702)
+        self.assertEqual(tuple(self.store.execute('select * from checkpoints').fetchone()), (1, -1))
+
+    def test_frontier_is_table_and_generation_specific(self):
+        self.insert([14, 19])
+        self.read()
+        for key in [('shard','other',self.table), ('other','g',self.table), ('shard','g','other')]:
+            self.assertFalse(latest.recent(self.store, key))
+        self.assertEqual(latest.recent(self.store, ('shard','g',self.table))[0][0], 19)
+
+    def test_known_tail_revision_but_not_hole(self):
+        self.insert([9])
+        self.read()
+        self.insert([8])
+        with self.native:
+            self.native.execute(f'UPDATE "{self.table}" SET message_content=? WHERE local_id=9', ('edited',))
+        self.assertEqual(self.read(), (1, False))
+        self.assertEqual([tuple(r) for r in self.store.execute('select local_id,content from messages')], [(9,'edited')])
+        self.assertEqual([r[0] for r in self.store.execute('select operation from changes order by sequence')],
+                         ['insert', 'update'])
+
+    def test_identity_reuse_refuses_append(self):
+        self.insert([1])
+        self.read()
+        self.insert([2])
+        with self.native:
+            self.native.execute(f'UPDATE "{self.table}" SET server_id=7 WHERE local_id=1')
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            self.read()
+        self.assertEqual(self.store.execute('select count(*) from changes').fetchone()[0], 1)
+
+    def test_generation_replaced_rolls_back_all_rows(self):
+        self.insert([1, 2])
+        with patch.object(latest,'fingerprint',return_value='other'):
+            with self.assertRaisesRegex(ValueError, 'source replaced'):
+                self.read()
+        self.assertEqual(self.store.execute('select count(*) from messages').fetchone()[0], 0)
+        self.assertEqual(self.store.execute('select count(*) from changes').fetchone()[0], 0)
+
+    def test_scope_refused_before_read(self):
+        self.source.conversations[self.table] = 'gh_not_allowed'
+        with self.assertRaisesRegex(ValueError, 'latest table scope'):
+            latest.read_table(self.engine,'shard',self.source,self.table,'gh_not_allowed',123)
+
+    def test_cli_modes(self):
+        for args, expected in [([], 'latest'), (['--include-history'], 'history'),
+                               (['--max-polls','2'], 'history'), (['--no-collect'], 'none')]:
+            self.assertEqual(sync.collection_mode(sync.ARGS.parse_args(args)), expected)
+
+    def test_two_fresh_latest_polls_and_stopped_status(self):
+        state = dict(pid=123, state='running')
+        @contextlib.contextmanager
+        def session(*args):
+            yield self.engine, {}, state
+            state.update(state='stopped')
+
+        reports = [dict(last_poll=101+i, catching_up=flag, errors=[], changes_this_poll=1,
+                        change_sequence=11+i, sources=1, messages=21+i, scope_deferred_this_poll=0)
+                   for i, flag in enumerate([False, True, False, False])]
+        cli = Mock(_children={})
+        cli.running.return_value = False
+        clock = SimpleNamespace(time=lambda:100, monotonic=lambda:0, sleep=lambda _:None)
+        with patch.object(latest,'session',session), patch.object(latest,'poll',side_effect=reports), \
+             patch.multiple(sync,cli=cli,bound=Mock(),time=clock,stage=Mock(),status=lambda:state,
+                            idle_collector=lambda _:True,WORKER=Path('/unused')/'worker.lock',
+                            shutil=Mock(disk_usage=lambda _:SimpleNamespace(free=100*1024**3))):
+            self.assertEqual(sync.collect_latest(dict(high=10,shards=1,checkpoint='test')), (14, True, 4))
 
 
 if __name__ == "__main__":
