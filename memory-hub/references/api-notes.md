@@ -70,11 +70,15 @@ schema `memory-search/2`，请求体固定带 `quality_mode=llm` + `session_view
 `scripts/memory_hook.py` 的「Session 执行经验卡」段，测试 `scripts/tests/test_experience_cards.py`。
 
 **Hub session id**：`hub_session_id(source, project_id, 原始 id)` = `normalize("<source>:<project 或 archive>:<原始 id>")`，
-`StateStore.enqueue` 与 `requester_session_id` 共用。project 取**捕获时的 cwd**，所以同一 transcript 在 cwd
-漂移后可能对应多个 Hub session（例：`claude:handoffs:<id>` 与 `claude:obsidianvault:<id>`）。
+`StateStore.enqueue` 与 `requester_session_id` 共用。**同一原始 session 只对应一个 Hub session**（2026-12-13 用户定版）：
+project 取值优先级 = 本机 spool 里该原始 id 已固定的 project（`StateStore.pinned_project`：首个 completed job 优先，
+跳过 failed）> transcript **起始 cwd**（`transcript_start_cwd`，第一条带 cwd 的记录）派生 > hook 当前 cwd 兜底。
+中途 cd 到子目录（如 `Matcha → Matcha/docs/handoffs`）不改变归属。此前按捕获时 cwd 派生，曾把同一 transcript
+拆成 `claude:matcha:<id>` 与 `claude:handoffs:<id>` 两个 Hub session；存量拆分不自动合并，之后的 capture 一律
+跟随首个 completed 的那个。
 
 **search-v2 `requester_session_id`**（可选，软引用，不进 query hash）：recall 用 hook 输入的 session_id + source +
-cwd 派生 project；手动 `search` 用 `--session-id`（需 `--source`，或与 `CLAUDE_CODE_SESSION_ID` 相同时按 claude），
+与归档同口径的 project（`archived_session_project`；检索 scope 本身仍按当前 cwd）；手动 `search` 用 `--session-id`（需 `--source`，或与 `CLAUDE_CODE_SESSION_ID` 相同时按 claude），
 否则取 `CLAUDE_CODE_SESSION_ID`（source=claude），都没有就不带。旧 Hub 400/422 → 去掉可选字段重试一次。
 
 **`experience_refs` 渲染**：字段缺失（服务端开关关）或 `[]`（本次没有注入）都当无卡；只渲染 `has_card=true`，
@@ -116,7 +120,7 @@ trace（`hook-trace.jsonl` 的 recall/search）记 `experience_ref_count / _with
 
 **存量回填** `experience backfill --dir <handoffs> [--dry-run] [--json] [--root source=dir …]`：扫描
 `~/.claude/projects`（跳过 `subagents/`）、`~/.pi/agent/sessions`、`~/.codex/sessions`、`~/.gemini/antigravity*/brain`（跳过 `chunks/` 与子代理），按同一套规则反查写卡会话；
-Hub id 优先取本机 spool 里该 transcript 最近一次入队的 session_id，否则按 cwd 派生。每张卡按「强证据 Write 最早
+Hub id 优先取本机 spool 里该 transcript 固定的 session_id（首个 completed job），否则按起始 cwd 派生。每张卡按「强证据 Write 最早
 → 其他强证据 → 弱证据」排序，第一位为 author。非 dry-run 时 author 先 PUT（hint=author），其余一律 hint=editor
 （Hub 的 `sessions.created_at` 是上传时间，不能让后上传的旧会话凭 hint 改判 author）。同名卡写在其他目录的只列出不上传；
 扫不到写入记录的卡单独列出不猜；frontmatter `session_id` 与反查结果是否一致一并显示。

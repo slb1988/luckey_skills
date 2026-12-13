@@ -142,6 +142,40 @@ def hub_session_id(source: str, project_id: Optional[str], source_session_id: st
     )
 
 
+def transcript_start_cwd(transcript_path: Path, source: str, max_lines: int = 2000) -> str:
+    """会话起始 cwd（transcript 里第一条带 cwd 的记录）。
+
+    归档 project 只看起始目录：同一原始 session 中途 cd 到子目录（如
+    Matcha → Matcha/docs/handoffs）不得改变 Hub session_id，否则一份 transcript
+    会被拆成两个 Hub session。流式读取、命中即停，读不到返回 ""（调用方回落 hook cwd）。
+    antigravity 的起始 cwd 来自 conversation meta，由调用方处理。
+    """
+    if source == "antigravity":
+        return ""
+    try:
+        with transcript_path.open("r", encoding="utf-8", errors="replace") as handle:
+            for index, line in enumerate(handle):
+                if index >= max_lines:
+                    break
+                if '"cwd"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                value = event.get("cwd")
+                if source == "codex" and event.get("type") == "session_meta":
+                    payload = event.get("payload")
+                    value = payload.get("cwd") if isinstance(payload, dict) else None
+                if isinstance(value, str) and value.strip():
+                    return value
+    except OSError:
+        return ""
+    return ""
+
+
 PROJECT_ALIASES_FILENAME = "project-aliases.json"
 PROJECT_LOCAL_FILENAME = "project-aliases.local.json"
 
@@ -1586,7 +1620,9 @@ class StateStore:
         project_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         user_id = user_profile.user_id
-        # 规则见 hub_session_id：新旧归档各自独立，各走各的 version 序列。
+        # 同一原始 session 的 project 首次入队即固定（调用方持 enqueue 锁，查-用无竞态）：
+        # 中途 cd / 路由规则变化都不得把它拆成新的 Hub session。
+        project_id = self.pinned_project(source, source_session_id) or project_id
         session_id = hub_session_id(source, project_id, source_session_id)
         user_object_dir = self.object_dir / hashlib.sha256(
             user_id.encode("utf-8")
@@ -1788,15 +1824,40 @@ class StateStore:
         with self.connect() as connection:
             connection.execute("DELETE FROM hook_flags WHERE name = ?", (name,))
 
+    def pinned_project(self, source: str, source_session_id: str) -> Optional[str]:
+        """同一原始 session 已用过的归档 project（首个入队的为准，已上 Hub 的优先）。
+
+        Hub session_id 编入 project，project 一旦确定就不随 cwd/路由变化：否则同一
+        transcript 会拆成多个 Hub session（2026-12-11 claude:matcha / claude:handoffs
+        同一 uuid 事故）。不按 user_id 过滤：unconfigured → configured 迁移前后同一份
+        transcript 归属不变。terminal failed 的 job 不参与。
+        """
+        with self.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT project_id FROM jobs
+                WHERE source = ? AND source_session_id = ? AND state <> 'failed'
+                  AND project_id IS NOT NULL AND project_id <> ''
+                ORDER BY CASE WHEN state = 'completed' THEN 0 ELSE 1 END, job_id
+                LIMIT 1
+                """,
+                (source, source_session_id),
+            ).fetchone()
+        return str(row["project_id"]) if row else None
+
     def hub_session_ids_by_transcript(self) -> Dict[str, str]:
-        """transcript 路径（normcase）→ 最近一次入队用的 Hub session_id（backfill 优先用它）。"""
+        """transcript 路径（normcase）→ 该 transcript 固定的 Hub session_id（backfill 优先用它）。
+
+        与 pinned_project 同口径：首个已上 Hub 的 job 为准，不取最近一次。
+        """
         mapping: Dict[str, str] = {}
         with self.connect() as connection:
             for row in connection.execute(
-                "SELECT transcript_path, session_id FROM jobs ORDER BY job_id"
+                "SELECT transcript_path, session_id FROM jobs WHERE state <> 'failed' "
+                "ORDER BY CASE WHEN state = 'completed' THEN 0 ELSE 1 END, job_id"
             ):
                 if row["transcript_path"] and row["session_id"]:
-                    mapping[_path_key(row["transcript_path"])] = row["session_id"]
+                    mapping.setdefault(_path_key(row["transcript_path"]), row["session_id"])
         return mapping
 
     def recover_abandoned_uploads(self) -> int:
@@ -3795,8 +3856,10 @@ def command_capture(args: argparse.Namespace, config: Config, store: StateStore)
     if hook.get("hook_event_name") == "Stop" and transcript_tail_interrupted(transcript_path):
         return emit({"result": "skipped_interrupted"})
     cwd = str(hook.get("cwd") or os.getcwd())
-    # 归档 project 按工作根目录名分类（如 memory-hub / maindev / obsidianvault）。
-    project_id = project_id_for_cwd(cwd, config.archive_project_id)
+    # 归档 project 按会话**起始**工作根目录名分类（如 memory-hub / maindev / obsidianvault）；
+    # hook 的 cwd 是当前目录，中途 cd 会变，只作读不到起始 cwd 时的兜底。
+    start_cwd = transcript_start_cwd(transcript_path, args.source) or cwd
+    project_id = project_id_for_cwd(start_cwd, config.archive_project_id)
     # chat-hub 会话按说话人归 project（2026-09-06 用户定版）：单一非机主说话人
     # （如 xiaoyingtao）的会话归其同名 project，避免她的语料混进机主项目大池子、
     # 让服务端在小池子里做 novelty/实体分析。机主/多人混合/legacy 无封套会话
@@ -4230,7 +4293,7 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
         try:
             requester_session_id = search_requester_session_id(
                 getattr(args, "source", None), ledger_session, os.getcwd(),
-                config.archive_project_id,
+                config.archive_project_id, config,
             )
         except Exception:
             requester_session_id = None
@@ -4515,7 +4578,11 @@ def command_recall(args: argparse.Namespace, config: Config) -> int:
         client = HubClient(
             replace(config, timeout_seconds=args.timeout_seconds)
         )
-        requester_session_id = hub_session_id(args.source, project_id, session_id)
+        requester_session_id = hub_session_id(
+            args.source,
+            archived_session_project(config, args.source, session_id, hook, project_id),
+            session_id,
+        )
         response = client.search_response(
             query,
             project_id,
@@ -4985,8 +5052,38 @@ def recall_extra_sections(response: Any) -> Tuple[str, Dict[str, Any]]:
     return section, stats
 
 
+def archived_session_project(
+    config: "Config",
+    source: str,
+    source_session_id: str,
+    hook: Optional[Dict[str, Any]],
+    fallback: str,
+) -> str:
+    """原始 session 归档用的 project，与 capture/enqueue 同口径：
+
+    spool 里已固定的 project > transcript 起始 cwd 派生 > fallback（当前 cwd 派生）。
+    requester_session_id 必须与归档 session_id 一致，否则取卡/去重对不上。fail-open。
+    """
+    try:
+        pinned = StateStore(config).pinned_project(source, source_session_id)
+        if pinned:
+            return pinned
+    except Exception:
+        pass
+    transcript = (hook or {}).get("transcript_path")
+    if isinstance(transcript, str) and transcript:
+        start_cwd = transcript_start_cwd(Path(transcript).expanduser(), source)
+        if start_cwd:
+            return project_id_for_cwd(start_cwd, config.archive_project_id)
+    return fallback
+
+
 def search_requester_session_id(
-    source: Optional[str], session_id: Optional[str], cwd: str, archive_project_id: str
+    source: Optional[str],
+    session_id: Optional[str],
+    cwd: str,
+    archive_project_id: str,
+    config: Optional["Config"] = None,
 ) -> Optional[str]:
     """手动 search 的发起方 Hub session id：显式 --session-id（需能确定 source），
     否则 CLAUDE_CODE_SESSION_ID（source=claude）或 ANTIGRAVITY_CONVERSATION_ID
@@ -5010,7 +5107,11 @@ def search_requester_session_id(
         return None
     if not resolved_source:
         return None
-    return hub_session_id(resolved_source, project_id_for_cwd(cwd, archive_project_id), raw)
+    fallback = project_id_for_cwd(cwd, archive_project_id)
+    if config is not None:
+        # 与归档 session_id 同口径：已固定的 project 优先，不随当前 cwd 漂移。
+        fallback = archived_session_project(config, resolved_source, raw, None, fallback)
+    return hub_session_id(resolved_source, fallback, raw)
 
 
 def hub_session_scope(session_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -5651,7 +5752,7 @@ def _evidence_scope(args: argparse.Namespace, config: Config) -> Tuple[Any, str,
     project_id = args.project or project_id_for_cwd(os.getcwd(), config.archive_project_id)
     try:
         requester = search_requester_session_id(getattr(args, "source", None), None, os.getcwd(),
-                                                config.archive_project_id)
+                                                config.archive_project_id, config)
     except Exception:
         requester = None
     return profile, project_id, requester

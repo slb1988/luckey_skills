@@ -103,7 +103,7 @@ Pi memory_search 工具 / Claude·Codex memory_hook.py search CLI
 - 服务端按身份计算 group_id，客户端不可注入；global 写需 trusted_service/admin。
 - 用户：当前 users 表仅 `sunlaibing`（bootstrap admin，adopt 全部历史）。
 - 写入端分布（memories.agent_id）：pi=2544、claude-code-mac=511、claude=444、codex=293，零星 pi-qnap/pi-mac/claude-code。
-- project 归属优先级：CLI 显式 > 本机 `project-aliases.local.json`（机器级 catch-all）> 安装部署的 `assets/project-aliases.json` 副本 > 环境变量 > cwd 派生。批量归档必须先 dry-run 给用户 review 归属。
+- project 归属优先级：CLI 显式 > 本机 `project-aliases.local.json`（机器级 catch-all）> 安装部署的 `assets/project-aliases.json` 副本 > 环境变量 > cwd 派生（cwd 指会话**起始** cwd；同一原始 session 首次归档后 project 固定，中途 cd 不拆 session）。批量归档必须先 dry-run 给用户 review 归属。
 - 规模 top5 group：`project:maindev` 1531、`project:unity2018` 756、`agent:claude-code-mac` 450、`project:obsidianvault` 333、`project:admin_sun_depot_7184` 131；共约 20 个 project。
 
 ## 6. 观测入口
