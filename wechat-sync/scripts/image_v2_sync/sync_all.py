@@ -1,9 +1,9 @@
 """One user-requested sync, run end to end in order (never scheduled):
-  collect (installed collector, bounded polls) -> verified stop -> sync_once publish -> idempotence
+  collect (until two fresh polls report no backlog by default) -> verified stop -> sync_once publish -> idempotence
   -> local media for the scope (pinned production image_v2_sync.py: images/HD, files, voice) -> checks.
 
   PY=<fixed Violoop python>; "$PY" sync_all.py [--media-scope pending|conversation:<id>|none]
-        [--check <conversation_id> ...] [--max-polls 8] [--no-collect]
+        [--check <conversation_id> ...] [--max-polls N] [--no-collect]
 Evidence: /Volumes/Data/wechat-sync/validation/sync-<random>/ (+ -media sibling). Exit 1 on any refusal or check failure.
 """
 import sys, os, argparse, tempfile, subprocess
@@ -17,7 +17,14 @@ if __name__=='__main__' and os.environ.get('SYNC_ALL_ENV')!='1':
     env=dict(os.environ,SYNC_ALL_ENV='1',CLI=str(SKILLBIN/'wechat_sync.py'),TMPDIR=str(TMP),SQLITE_TMPDIR=str(TMP),PYTHONPATH=str(SKILLBIN))
     os.execve(str(PYBIN),[str(PYBIN),'-B',__file__,*sys.argv[1:]],env)
 ARGS=argparse.ArgumentParser();ARGS.add_argument('--media-scope',default='pending');ARGS.add_argument('--check',action='append',default=[])
-ARGS.add_argument('--max-polls',type=int,default=8);ARGS.add_argument('--no-collect',action='store_true')
+def poll_limit(value):
+    n=int(value)
+    if n<2:raise argparse.ArgumentTypeError('at least two polls required')
+    return n
+
+ARGS.add_argument('--max-polls',type=poll_limit,help='explicit partial sync limit (>=2); default: collect until caught up')
+ARGS.add_argument('--no-collect',action='store_true')
+POLL_STALL_SECONDS=45*60
 A=ARGS.parse_args() if __name__=='__main__' else None
 OUT=Path(tempfile.mkdtemp(prefix='sync-',dir=ROOTPATH/'validation')) if __name__=='__main__' else None
 sys.path.insert(0,str(ROOTPATH))
@@ -117,8 +124,9 @@ def collect():
         kids=list(cli._children.values());require(len(kids)==1,'no unique direct child')
         child=kids[0];st=status();instance=st.get('instance')
         require(child.poll() is None and st.get('pid')==child.pid and instance and instance!=old.get('instance') and st.get('started_at',0)>=started and st.get('output')==str(SOURCE) and st.get('state')=='running' and not st.get('errors'),'collector ownership or startup state mismatch')
-        stage('collector_started',pid=child.pid)
-        deadline=time.monotonic()+2700
+        stage('collector_started',pid=child.pid,max_polls=A.max_polls)
+        # Bound silence between polls, not the duration of a progressing backfill.
+        deadline=time.monotonic()+POLL_STALL_SECONDS
         while time.monotonic()<deadline:
             st=status()
             require(child.poll() is None and st.get('pid')==child.pid and st.get('instance')==instance and st.get('output')==str(SOURCE),'collector identity changed')
@@ -127,11 +135,14 @@ def collect():
             fresh=st.get('last_poll') or 0
             if fresh>last:
                 require(type(st.get('catching_up')) is bool and type(st.get('change_sequence')) is int,'incomplete poll')
-                last=fresh;polls+=1;stable=stable+1 if not st['catching_up'] else 0
-                stage('poll',poll=polls,catching_up=st['catching_up'],high=st['change_sequence'],messages=st.get('messages'),changes=st.get('changes_this_poll'),errors=0)
-                if stable>=2 or (polls>=A.max_polls and st['catching_up']):break
+                deadline=time.monotonic()+POLL_STALL_SECONDS
+                last=fresh;high=st['change_sequence'];polls+=1
+                stable=0 if st['catching_up'] else stable+1
+                stage('poll',poll=polls,catching_up=st['catching_up'],high=high,messages=st.get('messages'),
+                      changes=st.get('changes_this_poll'),deferred=st.get('scope_deferred_this_poll'),errors=0)
+                if stable>=2 or (A.max_polls is not None and polls>=A.max_polls):break
             time.sleep(1)
-        else:require(polls>=2,'fresh poll deadline exceeded')
+        else:raise RuntimeError('collector stalled: no fresh poll for 45 minutes')
     finally:
         kids=list(cli._children.values());owned=child if child is not None else (kids[0] if len(kids)==1 else None)
         if owned is not None and owned.poll() is None:
@@ -139,8 +150,10 @@ def collect():
     st=status()
     require(child is not None and child.returncode==0 and st.get('state')=='stopped' and st.get('instance')==instance and st.get('pid')==child.pid and st.get('output')==str(SOURCE) and not st.get('errors') and not cli.running(cli.HOME),'stop not verified')
     require(polls>=2 and type(st.get('change_sequence')) is int,'not enough fresh polls')
-    stage('collector_stopped',polls=polls,high=st['change_sequence'],errors=0,caught_up=stable>=2)
-    return st['change_sequence'],stable>=2,polls
+    require(st.get('last_poll')==last and st['change_sequence']==high and st.get('catching_up') is (stable==0),'stop poll drift')
+    require(stable>=2 or A.max_polls is not None,'default sync stopped before catch-up')
+    stage('collector_stopped',polls=polls,high=high,errors=0,caught_up=stable>=2)
+    return high,stable>=2,polls
 
 def audit_stop(before,high):
     bound()

@@ -11,7 +11,7 @@ PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/py
 
 `sync_all.py` 按顺序串行执行以下步骤：
 
-1. 采集：使用已安装的采集器，轮询次数有上限（`--max-polls`，默认 8）。
+1. 采集：默认持续追赶本机已落盘的消息，直到连续两次新的轮询都无错误且 `catching_up=false`。有积压就重置连续次数；有新轮询就续期，不因累计运行 45 分钟或达到固定轮数而停。只有连续 45 分钟没有新轮询才按停滞报错。
 2. 确认采集器已停止，然后用 `sync_once.sh --execute --mode auto` 发布消息，再空跑一次确认幂等。
 3. 媒体：调用生产根目录下已钉住版本的 `image_v2_sync.py`，依次执行 plan、publish、verify。
 4. 检查：对 `--check` 指定的会话做数据层和真实浏览器两层检查。
@@ -22,7 +22,10 @@ PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/py
   - `pending`：所有待处理的图片、语音、附件、视频任务。
   - `conversation:<id>`：指定会话的全部历史图片、附件、语音和视频。
   - `none`：不处理媒体。
+- `--max-polls N`（N≥2）：仅在明确要求分段采集时设置。常规同步不传该参数，也不走默认跳过媒体的分段工具 `catch_up.py`。
 - `--no-collect`：只发布已有采集结果，不启动采集。
+
+“同步到最新”以本次停写时可识别、在归档范围内的本机消息为准。核对最后轮询与停写时的序号、追平状态，以及发布检查点；再确认幂等、媒体和网页验收结果。`caught_up=false` 或未采集不是追平；若有身份待解析的源表，单独报告。采集报错或停滞时不将部分结果当作成功，不接管其他实例。
 
 任何一步被拒绝都会停在当前阶段，并在 `validation/sync-*/stages.jsonl` 里写明原因。遇到 `reconcile_required` 时按 [fast 同步操作](fast-sync-operations.md) 处理，不绕过保护。
 
