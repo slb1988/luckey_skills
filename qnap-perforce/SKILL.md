@@ -26,7 +26,7 @@ description: QNAP NAS 上的 Perforce (Helix Core) 服务器运维。当用户�
 | **ServerID** | `NAS453Dmini` |
 | **二进制路径** | `/usr/local/bin/p4` `/usr/local/bin/p4d` `/usr/local/bin/p4broker` `/usr/local/bin/p4p` |
 | **二进制源** | `/share/Container/r24.1.bin.linuxx64.helix-core-server/`（安装包目录，系统更新可能清掉 `/usr/local/bin/` 下的副本，从此目录恢复） |
-| **License** | slb1988, 100 users, 10年 (至 2036/07/04) |
+| **License** | slb1988, 69 users (至 2029/11/15)。启动报 "exceeded the usage limits" 的隔离排查法 → `references/p4-diagnostics-ops.md`「License 启动拒绝」 |
 | **启动方式** | 开机自启: watchdog cron (`/etc/config/crontab`) + `@reboot` 双保险 |
 
 **当前配置 (`p4 configure show allservers`)**:
@@ -64,6 +64,7 @@ p4 info
 | `p4broker` | `/usr/local/bin/p4broker` | Broker 代理（未部署） |
 | `p4p` | `/usr/local/bin/p4p` | Proxy 代理（未部署） |
 | Keygen | `/share/Container/r24.1.bin.linuxx64.helix-core-server/Keygen` | License 生成 |
+| `p4-verify.sh` | `/share/homes/slb1988/scripts/p4-verify.sh` | 全 depot `verify -q` 体检 + 迁移验收（`--compare-src <旧目录>` 对比 archive 清单）。日志 `$P4ROOT/logs/verify-*.log`，`RESULT: FAIL`/exit≠0 即不过。**任何迁移/恢复必须 PASS 才算完成** |
 
 ## 启停
 
@@ -138,3 +139,5 @@ p4d -r /share/Container/p4server -xu  # 升级数据库（如跨版本恢复）
 ✅ **已完成**（2026-07-05）。详细过程见 `references/native-migration.md`。
 
 361,465 files / 7 depots，数据与 Docker 版一致。
+
+⚠️ 2026-12-14 发现迁移漏拷全部隐藏路径（`.env`/`.vscode`/`.claude` 等）共 405 个 archive，已从旧 Docker 数据恢复并全量 verify 通过。教训与验收脚本用法见 `references/native-migration.md`「迁移后遗症」——**今后迁移/恢复一律以 `p4-verify.sh --compare-src` PASS 为完成标准**。

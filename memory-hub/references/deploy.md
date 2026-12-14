@@ -281,6 +281,7 @@ setsid .venv/bin/memory-hub serve > data/memory-hub.log 2>&1 < /dev/null &
 
 1. **pull 前先备份 DB**：`cp data/memory-hub.sqlite3 data/memory-hub.sqlite3.bak.$(date +%F_%H%M%S)`，回执只报备份路径和大小。
 2. **测试门禁**：`.venv/bin/pytest tests/unit/test_retrieval_fts.py tests/unit/test_retrieval_judge.py tests/unit/test_review_llm_client.py tests/unit/test_database_migrations.py -q` + `.venv/bin/python -m compileall -q src tests scripts`；任一失败即停，不进入重启。
+   - **测试时长纪律（用户定版）**：单批测试运行时间约束在 5 分钟以内；预计超时的长测试不要默认跑，先告知用户、经确认后再单独执行。
    - NAS 环境注记：pyproject 已带 `pythonpath = ["."]`（dbfcd0b 起，修复 NAS 全量 collection 报 `No module named 'tests'`），裸 `.venv/bin/pytest` 不再需要手工 `PYTHONPATH=.`；NAS `/tmp` 是 64MB tmpfs 易满（sqlite 报 disk 类错误），pytest 加 `--basetemp=<大容量路径>`——**适用于 NAS 上一切 pytest 运行、不限迁移门禁**（2026-09 一次普通增量发布门禁同样两连失败，报错 `database or disk is full` 与代码无关，清 /tmp 残留 + `--basetemp`/TMPDIR 指大盘后稳定全绿）；graphiti overlay 有变更时 compileall 目标追加 `deploy/graphiti-0.22.0`。pytest console script（`.venv/bin/pytest`）曾出现 collection quirk，遇到时改用 `.venv/bin/python -m pytest`（ce3efee 发布实证，测试本身全绿）。
 3. **重启后只读验证迁移生效**：`schema_migrations` 表最新版本 == 目标版本、新增列存在（如 v7 的 `retrieval_judgments.intent`），再跑 `health/live` + `health/ready`。
 
@@ -314,6 +315,8 @@ overlay 变更的发布步骤（插在通用流程的 stop/start 环节）：
 | memory 变 `failed` | 看 `error_code`，常见 group_id 非法 / Graphiti 永久错误 |
 | 大批 memory 卡 `submitted`，outbox `confirm_episode` 反复 retry「episode is not indexed yet」 | Graphiti 侧 episode 丢失（如其内存队列随容器重启清空）：把事件重置回投递阶段重放，见下文「outbox 重投递」 |
 | data 写到奇怪的地方 | 没从项目目录启动，`.env` 相对路径失效 |
+| stop_all 显示全部「未在运行」但 9287/9288 仍有进程、start_all 因端口占用 skip | pid 文件丢失/属主不一致（boot 自启 S99memory-hub 以 **admin** 身份拉起，而日常操作是 slb1988）。`ps aux` 确认进程属主；slb1988 无免密 sudo、杀不动 admin 进程，用 `docker run --rm --pid=host alpine kill -TERM <pids>`（Container Station 的 docker 以 root 跑、host PID 命名空间）回收。警惕过渡期新旧代码双 worker 并存抢同一 SQLite，清完旧进程后必须 stop_all+start_all 完整重启再验证（2026-12-06 v38 发布实证） |
+| `test_search_v2_llm_quality_gate_...` 偶发 `110.0 ± 0.05` 断言失败 | 纯计时抖动：预算窗口用真实单调时钟，NAS 负载下 Stage A 首 call 前漏 50~70ms 真实时间。单跑/整文件跑必过、与 test_retrieval_judge 同批必现属正常，判定为环境噪音后可放行（2026-12-06 用户定版放行过一次） |
 
 ### outbox 重投递（Graphiti 丢失 episode 后的恢复）
 
