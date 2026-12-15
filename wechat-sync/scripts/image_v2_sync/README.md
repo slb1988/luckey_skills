@@ -10,6 +10,8 @@
 | `prepare_stickers.py` / `test_prepare_stickers.py` | [离线表情原件](../../references/collection-export.md#离线表情原件)：按已选分类核对散图或完整明文专辑，生成增量清单和新选区，不发布 |
 | `collection_site.py` / `check_collection_site.cjs` | [汇总资料页](../../references/collection-export.md#本机汇总资料页)：只读私有离线包、127.0.0.1:8877 及浏览器逐页核验 |
 | `test_export_published.py` / `test_export_collections.py` / `test_export_page.cjs` | 合成档案、备份、只读适配器及断网 Chrome 测试 |
+| `media_watch.py` | 同步后自动登记缺件、缩略图和原画风险，按任务与回执核验补回；`sync_all.py --watch-only` 只盘点，不采集或补文件 |
+| `test_media_watch.py` | 离线测试迟到文件、跨会话隔离、错误映射、失败留单和无消息更新时的重试 |
 | `latest_messages.py` | 用原采集器的受管事务按各表已提交的尾部增量读取，不推进历史游标 |
 | `test_sync_all.py` | 模拟采集器和时钟，验证追平、显式分段、停滞和停写校验 |
 | `image_v2_sync.py` | 生产媒体模块的源码，覆盖图片/大图（V2 内存解密）、附件、语音和视频。生产执行的是 `/Volumes/Data/wechat-sync/` 下的钉住副本 |

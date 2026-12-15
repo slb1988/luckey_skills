@@ -80,7 +80,7 @@ SYNC="${SKILL:?请先指定 wechat-sync 技能的绝对目录}/scripts/image_v2_
 
 1. 采集：`collection_mode`、`polls`、`caught_up`、`collector_stopped`、`from_high → to_high`。
 2. 消息：`counts.add/preserve/revise`、`before → after`（消息数、会话数、群数）、`no_op_verified`。
-3. 媒体：按下表区分任务、变体和文件。另列 `media.skipped` 中含 `reconcile_required` 的各项及 `no_proven_variant`。
+3. 媒体：按下表区分任务、变体和文件。另列 `media.skipped` 中含 `reconcile_required` 的各项及 `no_proven_variant`。**每次主动提醒缺件**：先报 `media_watch` 的新增缺口、核验补回、最近七天未关联与仅缩略图等风险，再报未解决总数及其中不能按常规重试的数量。缺件不是丢失证明；有缺口、跳过、未完成或没有本轮报告时，不建议删除源头。见[缺件台账](local-media-sync.md#缺件台账与清理前提醒)。
 4. 检查：逐会话报告 `checks` 中的 `data_ok`、`page_ok`，对照 `check-page-*.json` 的 `api_messages` 与 `rendered`。另列 `check-data-*.json` 的 `media.without_usable_media`，按类型报告缺口。`problems=[]` 表示所检查的内容一致，不代表所有媒体都已恢复，也不能从抽查会话推断全库。
 5. 前后端：构建结果、复用的 PID 或重启前后 PID、HTTP 与页面检查结果，以及访问地址 `http://127.0.0.1:8876/`。
 6. 上一轮如有 blocked，说明按第 0 步查到的真实原因。

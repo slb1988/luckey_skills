@@ -1,6 +1,7 @@
 """One user-requested sync, run end to end in order (never scheduled):
   collect (new arrivals since the last captured row per table by default) -> verified stop -> sync_once publish -> idempotence
-  -> local media for the scope (pinned production image_v2_sync.py: images/HD, files, voice) -> checks.
+  -> local media for the scope -> outbox risk register (pending only) -> checks.
+  --watch-only refreshes the register without collecting, publishing or probing WeChat media.
 
   PY=<fixed Violoop python>; "$PY" sync_all.py [--media-scope pending|conversation:<id>|none]
         [--check <conversation_id> ...] [--include-history [--max-polls N] | --no-collect]
@@ -26,9 +27,18 @@ ARGS.add_argument('--max-polls',type=poll_limit,help='explicit bounded history c
 MODE=ARGS.add_mutually_exclusive_group()
 MODE.add_argument('--include-history',action='store_true',help='also drain the original historical cursors')
 MODE.add_argument('--no-collect',action='store_true')
+def watch_plan(value):
+    if not value or Path(value).name != value:
+        raise argparse.ArgumentTypeError('expected a media evidence directory name')
+    return value
+
+MODE.add_argument('--watch-only',nargs='?',const=True,type=watch_plan,metavar='MEDIA_PLAN',
+                  help='inventory only; optionally reuse notes from the latest committed pending plan')
 POLL_STALL_SECONDS=45*60
 A=ARGS.parse_args() if __name__=='__main__' else None
-OUT=Path(tempfile.mkdtemp(prefix='sync-',dir=ROOTPATH/'validation')) if __name__=='__main__' else None
+if A and A.watch_only and (A.check or A.max_polls or A.media_scope!='pending'):
+    ARGS.error('--watch-only does not collect, select media or run page checks')
+OUT=Path(tempfile.mkdtemp(prefix='watch-' if A.watch_only else 'sync-',dir=ROOTPATH/'validation')) if A else None
 sys.path.insert(0,str(ROOTPATH))
 import os,sys,shutil,contextlib
 from pathlib import Path
@@ -287,10 +297,34 @@ def run_media():
     E=Path(tempfile.mkdtemp(prefix=OUT.name+'-media-',dir=ROOT/'validation'))
     entry=[str(PYBIN),'-B',str(ROOT/'image_v2_sync.py')]
     rc,plan=tool('media_plan',entry+['plan','--evidence',str(E),'--scope',A.media_scope]);require(rc==0,'media plan refused')
-    if plan.get('items'):
+    require(plan.get('state')=='planned' and type(plan.get('items')) is int and plan['items']>=0,'missing media plan result')
+    if plan['items']:
         rc,pub=tool('media_publish',entry+['publish','--evidence',str(E)]);require(rc==0 and pub.get('state') in ('committed','already_committed'),'media publish refused; inspect, then --recover with the same plan')
         rc,ver=tool('media_verify',entry+['verify','--evidence',str(E)]);require(rc==0 and ver.get('state')=='verified','media verify failed')
-    return dict(evidence=str(E.relative_to(ROOT)),items=plan.get('items',0),adds_by_proof=plan.get('adds_by_proof',{}),skipped=plan.get('skipped',{}))
+        require(all(type(ver.get(k)) is int and ver[k]==plan['items'] for k in ('committed','total')),
+                'incomplete media verification')
+    return dict(evidence=str(E.relative_to(ROOT)),items=plan['items'],adds_by_proof=plan.get('adds_by_proof',{}),skipped=plan.get('skipped',{}))
+
+def media_watch(high=None, skipped=None):
+    import media_watch as watch
+    bound()
+    with held_locks([ROOT/'runtime/update.lock',WORKER]),contextlib.ExitStack() as stack:
+        check_idle(LEDGERS)
+        require(read_json(path_ok(ROOT/'runtime/fast-active.json'))==read_json(LEDGERS/'lifecycle.json'),'fast marker mismatch')
+        require(not os.path.lexists(LEDGERS/'media-saga.json'),'media saga pending')
+        s,t,m=[stack.enter_context(contextlib.closing(ro(p))) for p in (SOURCE,TARGET,MEDIA)]
+        for d in (s,t,m):d.execute('BEGIN')
+        check_scope(t)
+        cp=assert_current(s,t,m,Ledger(LEDGERS/'collector.ledger'),Ledger(LEDGERS/'publish.ledger'))
+        require(cp['media_release']['pins']==pins() and target_token(t)['checkpoint']==digest(cp)
+                and cp['last']==cp['source']['token']['high'] and (high is None or high==cp['last']),'media watch checkpoint drift')
+        if isinstance(A.watch_only,str):
+            skipped=watch.bound_notes(ROOT,A.watch_only,cp,target_token(t))
+        elif skipped is not None:
+            require(skipped==watch.bound_notes(ROOT,skipped.parent.name,cp,target_token(t)),'media watch path drift')
+        report=watch.refresh(t,m,ROOT,OUT,cp,skipped)
+    stage('media_watch',**report)
+    return report
 
 def run_checks():
     out={}
@@ -303,7 +337,12 @@ def run_checks():
 
 def main():
     path_ok(OUT);print('evidence '+str(OUT),flush=True)
-    require(OUT.parent==ROOT/'validation' and OUT.name.startswith('sync-'),'wrong evidence directory')
+    require(OUT.parent==ROOT/'validation' and OUT.name.startswith('watch-' if A.watch_only else 'sync-'),'wrong evidence directory')
+    if A.watch_only:
+        report=media_watch()
+        store_result('result.json',dict(state='inventory_only',media_watch=report))
+        stage('inventory_complete',deletion=report['deletion'])
+        return
     require(A.media_scope in ('pending','none') or A.media_scope.startswith('conversation:'),'media scope')
     require(not any((OUT/n).exists() for n in ('stages.jsonl','result.json','publish.log','idempotence.log')),'existing run')
     resumed=resume_media()
@@ -327,10 +366,12 @@ def main():
         require(target_token(target)['checkpoint']==after['checkpoint'] and token(source)['high']==high,'input or checkpoint changed during idempotence check')
     jobs=check_jobs(pages,before['high'],high) if pages else []
     media=run_media() if A.media_scope!='none' else dict(state='skipped')
+    watch=(media_watch(high, ROOT/media['evidence']/'skipped.jsonl') if A.media_scope=='pending'
+           else dict(state='not_checked',deletion='not_certified'))
     checks=run_checks()
     state={'none':'published_without_collect','latest':'published_latest',
            'history':'published_caught_up' if caught else 'published_increment'}[mode]
-    result=dict(evidence=str(OUT.relative_to(ROOT)),media=media,checks=checks,collection_mode=mode,state=state,collector_stopped=True,caught_up=caught,polls=polls,from_high=before['high'],to_high=high,events=pub['events'],pages=pub['pages'],counts=pub.get('counts',{}),before=before['summary'],after=after['summary'],no_op_verified=True,media_receipt_unchanged=True,outbox=jobs)
+    result=dict(evidence=str(OUT.relative_to(ROOT)),media=media,media_watch=watch,checks=checks,collection_mode=mode,state=state,collector_stopped=True,caught_up=caught,polls=polls,from_high=before['high'],to_high=high,events=pub['events'],pages=pub['pages'],counts=pub.get('counts',{}),before=before['summary'],after=after['summary'],no_op_verified=True,media_receipt_unchanged=True,outbox=jobs)
     store_result('result.json',result);stage('complete',**result)
     if any(not (c['data_ok'] and c['page_ok']) for c in checks.values()):sys.exit(1)
 
