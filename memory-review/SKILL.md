@@ -80,13 +80,11 @@ Windows 上 scan/drive 静默卡死（进程活着、0 TCP、无日志）的已�
    `ambiguous` 实体的 `llm_verdict`（map/new/uncertain + 置信度）只是建议，拿不准不要强行归并。
    空预览（0 实体 0 边）有 badge；正文有实质价值时仍可 approve `original`。
 
-<memory category="common-patterns">
 `ai-review` 在 pyautomation/TeamCity 语境指代码评审服务，不是 Memory Hub 的抽取/实体归并审核系统。
 正文涉及“审核其他系统实体”时，preview 可能把被审核对象错抽成审核系统本身，继而将
 `_normalize_extraction`、preview/novelty 改进等 Memory Hub 事实挂到 `ai-review`。
 这是实体语义/归属错误，不是名称变体；已有/同名 canonical 不能证明归属正确，
 须结合正文主题、实体摘要及边的实际属主核对，不能直接按别名合并。
-</memory>
 
 **安全红线（不可自动逾越）**：
 - novelty `admission=duplicate` 或分析 `failed` → **升级人工**，不要自动 approve（服务端也
@@ -97,13 +95,10 @@ Windows 上 scan/drive 静默卡死（进程活着、0 TCP、无日志）的已�
 - 每条 approve/reject 都带 `rationale`（落 `decision_rationale` 列，服务端 ≥v13），
   写明判断依据，方便事后审计"为什么批/拒"。
 
-<memory category="core-rules">
 `review_queue.py apply` 在任何写操作前校验每条 approve 的 `snapshot_token`；同一 review 的有效 remove 与 approve 不能在同一文件。
 任一 remove 失败会停止后续 actions，但多条 remove 之间不是事务。先单独清理、重拉并重新审核，再用新快照构造批准文件。
 `original`/`curated` 都绑定已审核 token；缺 token（含旧决策文件）或 `review_changed` 必须停下，不自动补取、替换 token 或重试。
-</memory>
 
-<memory category="core-rules">
 同组“新实体入图”受串行门禁约束：approve 成功不等于索引完成，批处理须等前一条 `indexed` 再批下一条
 （等待手段：轮询 review detail 的 `memory_status` 至 `indexed`）。
 这只串行化本执行者；Dashboard/其他 agent 仍可并发改变组门禁与预览，单条 `indexed` 不是全组就绪屏障。
@@ -117,16 +112,12 @@ detail/队列响应带 `approval_queued` 与 `entity_admission_in_flight` 字段
 auto-review（`llm:auto-review`）撞门禁仍走旧路径：回 preview_pending 废止预览、重建后重审
 （旧 snapshot_token 失效须重取，重建预览不继承旧清理验收，须重新核对事实与 novelty）。
 内容分层、状态口径、语义快照和执行归因见 [审核内容、状态与快照](references/review-state-and-snapshots.md)。
-</memory>
 
-<memory category="troubleshooting">
 Dashboard 横幅「同组入图任务在途，批准已排队，完成后自动执行（无需重新审核）」= 上述 v27 排队机制的设计行为，不是故障；不要重复点批准（会再落一条排队项），等待 drain 即可。
 drain 执行后 `memory_status` 可能短暂停 `submitted`（已交付、索引进行中）再转 `indexed`——
 收尾以 `indexed` 为准，`submitted` 是正常过渡态，不是卡住。
 仅当排队超过 ~10–15 分钟不动才介入，按序只读核对：① detail 的 `approval_queued` / `entity_admission_in_flight`；② 同组前一条 `memory_status` 是否一直不到 `indexed`；③ 该组 outbox 是否有 `retry/failed` 积压（relation 缺 episode 503、`RELATION_RETRY_EXHAUSTED`）；④ hub-worker / review worker 存活与 SQLite 写锁。
-</memory>
 
-<memory category="core-rules">
 批准动作的 HTTP 回执与服务端提交是不同边界：`503 / memory-hub: timed out` 不证明
 批准未执行或已回滚；实测回读可已为 review `approved`、memory `indexed`。
 超时结果应视为未知，不自动重发；只读核对 review 与对应 memory 的状态，再决定是否可续批。
@@ -134,30 +125,23 @@ drain 执行后 `memory_status` 可能短暂停 `submitted`（已交付、索引
 请求根本没到 hub（2026-10-22 实证：504 后只读回读确认服务端未执行）——核对确认未执行后
 可安全重放；公网网关不稳时写操作改走内网直连 `--base-url http://10.77.77.6:9288` 绕开反代，
 而不是在公网链路盲目重试。
-</memory>
 
-<memory category="troubleshooting">
 apply 返回 `already_processed`，或复读时条目已为 approved/rejected，均可能是并发处理的正常结果。
 跳过即可，不重试、不改判；apply 前先 rescan 可减少撞上。本次动作回执与最终队列快照分开统计，
 不能把并发批准/拒绝计入自己的完成数量，也不能仅凭空 rationale 推断操作者身份。
-</memory>
 
-<memory category="troubleshooting">
 关卡 1 入库审核与预览生成共用 review worker；旧预览优先策略可能使入库审核饥饿，现已改为公平轮转。须分别观察两阶段进度，不能以预览消化证明入库审核正常；待人工审核数量本身不是 worker backlog（先核对[自动决策模式](references/auto-review-modes-and-decision-samples.md)）。worker 存活及 SQLite 异常退出边界见 [memory-hub](../memory-hub/SKILL.md)。
 单条 preview 失败应与全局停滞分开判断：LLM JSON 截断或未剥 code fence 的解析失败均可能耗尽 `preview_attempts`；上限 3，到限后不再自动重试。**schema v31 起（2026-10-15 部署）preview_failed 不再是终态**：review worker 每 15min 扫描，冷却满 4h 且重排队轮次 <3 的条目自动重置回 preview_pending（轮次记在 preview_requeue_count，人工 retry_preview 清零）；只有 3 轮护栏耗尽的条目才留人工。v31 之前的旧口径：终态需人工处置（重置 attempts / approve original / reject）。auto-review 只 claim `status='review'` 条目、永不接管 preview_failed——auto 模式下堆积是 fail-closed 设计行为，不是 auto-review 失效；烧 attempt 的确切口径与 worker.log 错误签名判读见 [审核状态与快照](references/review-state-and-snapshots.md)。预览 max_tokens 2048→8192（REVIEW_LLM_MAX_TOKENS）同批上线，长文截断型三连败已消除。
 另两类 auto 永不接管的口径（2026-10-23 核实，详见同文）：**novelty failed 仍是终态**——无自动重试也无手动 retry 接口，多为 LLM 瞬断，只能人工核正文后带 ack 批准或 reject（自愈=P2-11 未实施。⚠️ 2026-10-27 首例反例：01a17d45 scan 时 novelty=failed，约 13 分钟后被 `llm:auto-review` 以 original 批准并 indexed，回读显示 novelty 已被重跑恢复为 completed/evolution、rationale 全新、preview_attempts=0 未变——服务端疑似存在 failed 重跑出口（机制未定位，疑似 auto-review claim 时重跑），样本=1 待更多样本确认；口径作废前 agent 侧红线不变：failed/duplicate 仍不自动批，留给服务端或人工）；**dream 产物 duplicate**（覆盖源全 indexed）自 f1275c4 起由下一次 dream run 回读核销自动拒（`auto:dream-duplicate`，≤24h 延迟，验证信号=dream run 的 skipped_covered），见到先等次日 04:00 run 自清，非 dream duplicate 无此通道。
 auto-review「该消费却不消费」（claimable 条目持续变老、长期无 `llm:auto-review` 决策）的停摆判读、
 packet attempts 恒 null 的误读陷阱、四队列轮转形态与 claim 前置条件见
 [自动决策模式](references/auto-review-modes-and-decision-samples.md#auto-review-停摆判读reviewer-侧)。
-</memory>
 
-<memory category="troubleshooting">
 敏感模式仍未命中 ≠ 安全，审核仍须人工检查正文凭证（2026-09-08 实证：`口令 789512`
 未被任何模式捕获）。sk- 模式 2026-09-08 已修双缺陷：加前置字符守卫
 （`(?<![A-Za-z0-9])`）——否则 `task-management-xxx.md` 这类文件名内的 "sk-" 子串
 会误报（实证：`sk-management-database-design`）；主体允许点号——带点号的
 sk- 凭证此前漏报。
-</memory>
 
 ## 决策文件格式
 
@@ -204,14 +188,11 @@ scan 保留服务端 token、状态、attempts、memory/session/group 等元数�
 已 indexed 记忆失效后的 episode 与关系 provenance 验收，见
 [审核状态与快照：Scope 修复与失效验收](references/review-state-and-snapshots.md#scope-修复与失效验收)。
 
-<memory category="common-patterns">
 scan packet 不含 novelty 比对的候选明细，`duplicate` 的「已被覆盖」声明无法从 packet 内核验。
 对判 duplicate 的条目升级建议 reject 前，先用 memory_search 只读独立验证覆盖声明是否属实
 （reject 终态不可逆，核验是升级人工前的必要尽调）；验证不属实或拿不准则留队列升级，
 不凭 packet 内信息直接批准或拒绝。
-</memory>
 
-<memory category="core-rules">
 「preview 高频出现图谱已有实体、看似无增量」是机制性噪音而非数据 bug（2026-09-06 线上取证：
 Top10 高频实体 100% 已在图谱）。根因四叠加：① preview 盲抽——LLM 只看 distilled_content，无图谱
 上下文（service.py:2021-2054）；② detail/UI 无 per-entity 存在性标注（store.py:1145-1204）；
@@ -221,7 +202,6 @@ Top10 高频实体 100% 已在图谱）。根因四叠加：① preview 盲抽�
 NFKC/casefold），线上已出现 `Memory Hub`/`memory-hub` 双节点——外科清理改名时优先对齐图谱 canonical
 写法。已否决的方向（勿再提）：全实体名单注入 prompt（token 膨胀+注入风险）、「0 新实体+0 新边」硬判
 duplicate（误杀）。完整排查：`.claude/plans/MemoryHub抽取审核重复实体排查.md`。
-</memory>
 
 ## 服务端接口速查（dashboard BFF 代理，前缀 `/api/v1`）
 

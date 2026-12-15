@@ -41,25 +41,17 @@ description: Saldo（复刻 Percento 的 Flutter 资产快照记账 App）开发
 - **每批收尾**：`flutter analyze` 零问题 + `flutter test` 全绿 → 更新 CHANGELOG.md + 相关 SKILL.md → git commit（英文信息，不留脏工作区）。
 - 当前进度与版本：看 `CHANGELOG.md` 顶部 Unreleased + 最新 tag。
 
-<memory category="core-rules">
 saldo 仓库挂着 Orca 自动提交器：你改的代码可能在你 commit 前就被它以自己的提交（如 87a5a85）收走，导致你的 commit 只剩 CHANGELOG/SKILL 文档。
 收尾 commit 后若发现代码文件不在提交里，先 `git log --oneline -5` + `git status` 确认——大概率已被自动提交、工作区是干净的，不要重复 add 或误判丢改动；只需保证文档/CHANGELOG 进入自己的提交即可。
-</memory>
 
-<memory category="code-locations">
 Percento 本尊（/Applications/Percento.app, Catalyst）bundleId = `com.jakehao.mocha-dark`——
 用 Orca computer use / computer-use 工具做对标探索时按此 bundleId 启动与定位目标 app（`open -a` 按名字即可，但 computer-use 的 app 列表/状态接口用 bundleId）。
 注意截图可能滞后于 accessibility 树：树已渲染新页面但截图还停在旧页时，重新抓一次截图即可，不要误判为点击未生效。
-</memory>
 
-<memory category="code-locations">
 Percento 活体数据库（REA/数据实证入口）：`~/Library/Containers/<UUID>/Data/Library/Application Support/Percento/Model.sqlite`——Catalyst 应用的 UUID 容器（本机 3BEC34F8-3C1E-45B6-9E29-CD69276D9453），**不在** app group `group.app.percento`。WAL 模式，分析前先 cp 快照副本再查，勿碰活库。
 运行时根因：`decimalMigrated=1` 后旧 Double 金额列冻结写 0、`Account.lastEntryBalance` 缓存失效，余额权威来源 = 最新 Entry 的 `decimalBalance`；Decimal 列在 sqlite 按 REAL 存储。
 完整实证见 `.claude/plans/percento-rea-findings.md`「运行时数据库实证」一节。
-</memory>
 
-<memory category="core-rules">
 Flutter SDK 已升级 3.41.9 → 3.47.7（Dart 3.13.5，2026-10 经 stash→upgrade→stash pop 零冲突完成）。两条连带影响：
 1. flutter_tools 前台重试补丁（CHANGELOG 记载的 `MacOSDevice.onAttached` 修复）已在 3.47.7 上重打并重编译验证通过——补丁仍必需（上游未修），今后任何 `flutter upgrade` / `brew upgrade flutter` 后仍须重打。
 2. drift 锁 2.30.x 的前提已消失：当初锁定是因为 Flutter 3.41.9 钉死 meta 1.17.0 与 drift_dev ≥2.34.6 冲突；3.47 的 meta pin 已变，下次 `flutter pub get` 时可重新评估 drift/drift_dev 升级（也可能出现新冲突，先跑一遍再动）。
-</memory>

@@ -14,9 +14,7 @@ pyAutomation 集成共性知识：[pyauto-shared](../pyauto-shared/SKILL.md)。�
 - pyautomation 后端的 `/user/get_llm_balance/<user>` 接口查询的就是它（余额数据经 `balance-push-cache.json` 推送）
 - 所有经网关的 LLM 请求**完整留档**（含请求/响应原文），用于排障与用量分析
 
-<memory category="troubleshooting">
 客户端请求里的 model id 必须命中网关**真实可路由的上游 id**，网关目录/display 名 ≠ 可路由 id。Kimi k3.1 实测（2026-10）：可路由 id 是 `k3.1-pro`（curl 直连验证 thinking 正常），目录里的 `kimi-k3.1-pro` 反而路由不通；另有高速档 `k3.1-pro-highspeed` 上游实测可用。给新客户端配模型时先用 curl 直连网关验证 id，不要照抄目录名。
-</memory>
 
 ## 部署形态
 
@@ -145,6 +143,4 @@ curl -s localhost:8600/                     # 探活
 - 磁盘看门狗 `/data/scripts/server_watchdog.sh`（cron 每 10 分钟）监控磁盘水位与 ragflow binlog 洪水，告警发飞书管理群
 - 磁盘大头参考：本服务 history.db、ragflow binlog、opencode 容器内日志、`/data/minio`（未经确认不要动）
 
-<memory category="troubleshooting">
 - 网关模型目录（/v1/models）列出的 id **不等于上游真实可用 id**，接入新模型必须发真实请求验证，不能照抄目录。2026-10 实测：目录里的 `kimi-k3.1-pro` 上游路由不通（报 `recognized as other`），Kimi 3.1 真实可用 id 是 `k3.1-pro` / `k3.1`，另有高速档 `k3.1-pro-highspeed`（均 Anthropic 协议，已验证）。给 pi/Claude Code 等客户端配新模型时先用 curl 打一次真实 chat 请求确认 id 再写配置。
-</memory>

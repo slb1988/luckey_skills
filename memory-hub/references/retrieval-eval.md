@@ -53,11 +53,8 @@ release 只做明确授权的运维。
 完整结构化审计 + 服务端原始响应；只有 `injection_context` 进入模型，其余仅供审计，
 定位一次漏召回不需要服务端访问。
 
-<memory category="troubleshooting">
 「这条召回莫名其妙」先归因事件、再评 prompt：recall-results 目录里自动预热（trace `kind=project_bootstrap`）与 agent 回合内主动 `memory_search` **各落一份文件**，文件名只有时间戳、同 session 可有多份——按时间戳对 `pi-trace.jsonl` 的 kind/query 与 session jsonl 的 toolCall 定位该文件属于哪次检索、谁发起的。注入大段逐字重复的已确认根因（2026-10-28 maindev `144823Z` 案）：渲染层只按结论指纹去重、**不按来源 session 折叠**——同一源 session 的多个不可变版本各自蒸出独立 memory_id（v1/v3/v4 摘要 + dream_lesson），可在同一次召回全部注入（该案 4 条来源同属 session `01a12eda`，3264 字符大半重复）；结论指纹去重和 v40 `exclude_memory_ids`（只排同 memory_id）都管不到这一层。另：检索 scope 按 project 不按 source agent——「跟着我最近的 claude session」这类零锚点指代 query 可命中**其他 agent 的续接会话摘要**（摘要自带「继续刚刚 session」字样会自我强化，二次检索再顺线索词放大）；续接任务在 prompt 带主题词或 session UUID（服务端支持按 ID 直查）锚定更稳。
-</memory>
 
-<memory category="common-patterns">
 recall 审计文件名双 id 丢失的根因（skills `123d280`，2026-10-26）：`memory_hook.py
 write_recall_result_file()` 为修「同秒并发 recall 互相覆盖」改用 O_EXCL 原子占位（冲突追加
 `-2/-3` 计数），顺手把文件名改成纯时间戳。溯源数据没丢——文件内容里 `查询信息.session_id`、
@@ -65,9 +62,7 @@ write_recall_result_file()` 为修「同秒并发 recall 互相覆盖」改用 O
 按文件名定位 session 时改用内容检索。注入正文**按设计**不含任何 id/路径（客户端
 `model_context_has_provenance_envelope` 校验 + 服务端 `_CONTEXT_METADATA` 渲染闸 fail-closed），
 不要把「线索行内缺 session-id」当 bug 修。
-</memory>
 
-<memory category="common-patterns">
 search-v2 llm 模式漏斗（service.py / retrieval_judge.py 定版语义）：fusion 池 top-30
 （`candidate_limit = min(max(limit×3, 20), 30)`）→ judge 池 10 条
 （`select_memory_results_for_llm_judge`：词面前缀 + 最多 2 个 correction rescue + 最多 3 个
@@ -87,9 +82,7 @@ min_rating（默认 2）→ 确定性后处理 → Stage B 只接收 kept 源 �
    槽位仅供审计、绝不注入；同结论按指纹去重，多槽位并成一条并追加「；{槽位}：同一结论」；
    单行超预算被逐条跳过（看 context_stats.chars vs max_chars）；conclusion/label 命中
    元数据正则（UUID、session_id 等）则整个渲染 fail-closed 返回 None（表现为 suppressed）。
-</memory>
 
-<memory category="common-patterns">
 「线索缺失/拼接感」的三个定版根因（2026-10-26 实证，服务端 retrieval_judge.py / agent_integration.py）：
 - 漏斗第 3 层还有第三种改分来源——确定性锚点核验 `task_relevance_verified()`：related 条目须
   `task_relevance.kind` ∈ {task_detail, method_request} 且 explanation 非空，`task_anchor`/`evidence_anchor`
@@ -103,9 +96,7 @@ min_rating（默认 2）→ 确定性后处理 → Stage B 只接收 kept 源 �
 - 写入侧证据形态：`agent_integration.py _compact_text` 把快照 last_user/last_assistant 的 `\s+` 压成
   单空格再硬截断（700/1400 字符），表格/代码变单行巨石且在结构半中腰切断——judge 与 Stage B
   看到的就是这种证据，选出的 passage 自然是一整坨。
-</memory>
 
-<memory category="common-patterns">
 注入相关性迭代（2026-10-14，memory-hub `5b676ab`→`ce724d2`，rubric `task-navigation-v2`）的定版结论：
 - 「相关线索」噪声主源是 navigation floor 把模型 0 分抬成 2（锚点多为 `ws:`/`buildConfiguration`
   这类路由/平台词）；v2 起 floor 只提 1 分、需 ≥2 锚点或 overlap≥0.5、每次最多 1 条。
@@ -124,9 +115,7 @@ min_rating（默认 2）→ 确定性后处理 → Stage B 只接收 kept 源 �
   `tests/eval/injection-recall.obsidianvault.{cases,labels}.json`；需在 NAS 上对线上 DB 只读运行。
   silver 标签来自历史 Stage A 判分，偏向已有通道，只能做回归，不能单独否决新通道。
 - Kimi judge 对同一文档的评分在不同候选组合下会 3↔1 漂移；单用例的升降先复跑再归因。
-</memory>
 
-<memory category="common-patterns">
 召回延迟定版（2026-10-14，memory-hub `46815a4`→`d394579`）：
 - 延迟归因看 `audit.stage_a.llm_calls[]` / `audit.stage_b.llm_calls[]`（逐次 latency_ms/usage）。kimi-k3 每次调用
   有 10–20s 级的排队/预填充开销（resolver 只出 12 token 也要 2–21s），**减少串行调用数**比缩短输出更有效。
@@ -138,9 +127,7 @@ min_rating（默认 2）→ 确定性后处理 → Stage B 只接收 kept 源 �
   用例 38→19、格式错误增至 10 次，已否决；`kimi-k2.7-code-highspeed` 仅约 61 tok/s，收益不足。保留
   `RETRIEVAL_LLM_MODEL` 开关（为空即复用 REVIEW_LLM_MODEL）。
 - 注入渲染遇到含 `project:xx` 等元数据片段的条目只跳过该条（全部不安全才 fail-closed）。
-</memory>
 
-<memory category="common-patterns">
 版本收敛（schema v29，memory-hub `f2413eb`）：`memories.supersede_key` 写入时确定性计算——
 `segment:<session>:<turn>`（客户端 `segment_turn`=截至本次的用户消息数，只在有 full 事件时发；同 turn=同段重复上传）
 与 `routine:<首个用户目标>`（任务含 `memory-hub:no-recall|routine`）。`memory_retrieval_documents` 隐藏同 group
@@ -150,11 +137,8 @@ min_rating（默认 2）→ 确定性后处理 → Stage B 只接收 kept 源 �
 可检索文档 41% 仍是三段式原文（distilled 1989 + original 224），存储层卡片化需关卡 2 批量重抽。
 schema v30（`0b2e0b0`）：auto-review 有 ≥2 条事实边时强制 curated；每次批准写 `extraction_reviews.curation_version`，
 全量重抽前先跑 `scripts/curation_candidates.py`（只读，记忆级 + session 级取最小版本），只处理版本缺失/较低者。
-</memory>
 
-<memory category="common-patterns">
 重提开启 `RETRIEVAL_CARD_SELECT` 先对齐历史结论：它不是「写好但没测过」——`68229f2` 当日（2026-10-14）已做 31 条回放 A/B 并否决（judge 输入 token 9.9K→10.2K 未降、h02/h09 裁卡后判分 3→0），只是线上从未常驻。验证方法有结构性配对：该开关的实际失败模式在 **judge 判分层**（候选裁短丢上下文），而 `scripts/probe_candidates.py` 无 LLM、只比候选池，对正是要防的回退天然失明——重验必须走带 judge 判分的回放（同 10-14 口径、含 held-out 用例），probe 的候选池对比不能当放行门禁。
-</memory>
 
 ## 运行命令
 
@@ -242,55 +226,37 @@ rating/rationale/evidence/conflict 与人工 judgment 的差异，同时报告 t
 
 ## 部署验收 known-good smoke 向量
 
-<memory category="debug-commands">
 **search-v2 部署验收 known-good smoke 向量**（commit 45c96f9「Keep three structured memory candidates」验收实测通过）：`project=maindev, query=SyncStaticMeshAssetMetaDT, limit=10` → 预期 HTTP 200、memory `01a043eb-b994-7ecb-bd36-49aec0e282aa`（source_type=`memory_document`）排第一。fusion 结构化 memory 候选保留口径：2026-08-31 起候选充足时固定保留 top-3、`policy_version=v2-fts-top3`；**unpruned 候选不足 3 条时 pruned == unpruned，不会补齐**（该向量实测 unpruned=2 → pruned=2，stats 全 0，属正常行为不是 bug）——验收时不要用「pruned = 3」做无条件断言。
 
 该向量曾因 feedback bug 数据损害暂时失败，2026-08-30 hotfix e081453 部署+数据修复后已恢复（`01a043eb` 重回第一，unpruned=2）。search-v2 响应中无独立 `pruned` 字段——fusion 只暴露 `memory_candidates_unpruned` 与 `memory_candidates`，实保留数看后者（unpruned=2 → candidates=2 即零裁剪）。第二 known-good 向量（5a9366f 验收实测通过）：`project=admin_sun_depot_7184, query="Stable 和 MainDev 的真实自动合并方向是什么，前端虚线为什么显示反了？", limit=10` → HTTP 200、4 条结果、首条 `01a0463e`。
-</memory>
 
 ## 纠错召回验收：rescue 进 pool 与 judge 裁决是两个独立分层（ee4df3e 实证）
 
-<memory category="common-patterns">
 **纠错记忆验收不达标时先分层定位：rescue 是否把纠正候选送进 judge pool、judge 是否执行替代规则——两层根因不同、修法完全不同，不要把 judge 失败误判成检索失败去回滚 rescue 机制**。commit ee4df3e「rescue explicit memory corrections during rerank」定版机制：词面 top-8 之外，`correction_hint=True` 的候选最多再补 2 个槽位进 judge pool（policy_version=`v2-fts-judge10-llm`，质量门禁 candidates=10 → kept=2，min_rating=2）。2026-08-31 生产验收实证（project=admin_sun_depot_7184）：纠正 memory 词面 RRF rank=9（top-8 之外）仍两次稳定以 rank 9 进入 judge pool——rescue 按设计生效。已知 judge 失败模式：judge LLM（kimi-k3）在 `conflict` 字段已正确识别语义冲突（"rank1 针对数值更新，本条针对 schema 变更"），但不执行 prompt 的替代（supersede）规则，反把纠正判 rating=1 被 min_rating=2 过滤，旧错误 memory 仍以 rating=3 排第 1。判读方法：只读查 `retrieval_judgments`——纠正候选在 pool 内但低 rating = judge 层失败，**不是 rescue/检索失败**；后续杠杆是强化 judge prompt 替代规则、换 judge 模型、或对同批 conflict 对强制成对比较。另：`quality_mode=llm` 的 search-v2 批量判 10 候选实测单次 34–64s（4453dde 验收观测，含 63.8s 上限样本），验收脚本/回执的超时预算要按 ≥70s 留余量，不要套 retrieval 模式的预期。
-</memory>
 
-<memory category="troubleshooting">
 **search-v2 judge 间歇 503 `RETRIEVAL_JUDGE_*`（4453dde 验收实测约 50%，8 次调用 4×503/4×200）的根因是 judge `max_tokens=1600` 被 kimi-k3 的 thinking 吃光（实测单次 thinking 达 2578 tokens），JSON 输出中途截断——不是检索层也不是 prompt 规则逻辑问题**（2026-09-01 部署 4453dde 后实证）。伴随症状是判分漂移：judge 时而拿 query 字眼（如「数值」）当借口给被纠正的旧答案 rating=3 放行，违反新 prompt 的替代规则；token 预算修复前不要把漂移误判成 prompt 规则失效或回滚 rescue，修复方向是 judge max_tokens 提到 ~6000 或网关侧禁 thinking，修后必须重跑纠错验收向量确认稳定性。4453dde 验收正面事实：correction_evidence 已确认实际注入 judge 输入（502 字符窗口，含标准流程与本机验证记录），且存在完全达标样本（纠正候选唯一保留 rating=3、旧错 rating=0 被过滤）——功能达标、稳定性未达标，两者要分开报。
-</memory>
 
-<memory category="troubleshooting">
 **0e54ce8（SCHEMA 6→7）发布在 pytest 门禁被一条断言脆弱性卡住，不是功能回归**：`tests/unit/test_retrieval_fts.py::test_search_v2_llm_quality_gate_scores_every_candidate_and_persists_details` 用 `== 110.0` 严格断言 judge `timeout_seconds`，而实际值是浮点 deadline 计算结果 109.99999276082963（~7µs 误差）；compileall 通过、同批其余 45 用例（migrations/judge/llm_client）全过。修法：`pytest.approx(110.0)` 修断言后推新 commit 重走发布，不要为过门禁删改其他测试。该发布的质量验收向量（门禁通过后执行，用户定版）：`project=admin_sun_depot_7184, query='admin_sun_depot_7184 pyautomation 后端一般如何更新 model 数值', limit=6, quality_mode=llm` 连续 5 次相同查询——须 5/5 HTTP 200、纠正 memory `01a0576b-2a32-7275-bb07-62fcdf8ad53e` 5/5 返回、旧错 `01a0576b-2674-7e2d-8bec-2d6538b081fa` 5/5 被过滤；judge 正确性只读汇总 `retrieval_judgments` 的 rating/intent/conflict/evidence，不回显候选正文。
-</memory>
 
-<memory category="troubleshooting">
 **068a2c7 部署本身全过但上条 5× 纠错验收 0/2 失败，根因仍在 judge 层且新增「评分抖动跨阈值」证据**（2026-08-31 NAS 生产实证）：schema_migrations=7、`retrieval_judgments` 有 intent 列、46 单测全过、policy=`v2-fts-judge11-llm`；连测结果——旧错 `2674` 5/5 以 rating=3 排 #1（judge 把「更新 model 数值」按「ORM 改行值」语义解读，与旧错表面吻合，未触发降级闸），纠正 `2a32` 仅 2/5 返回。新现象：**同一 query 连跑，纠正候选 rating 在 1↔2 间抖动（3×1 被 min_rating=2 过滤、2×2 保留）——judge 注意到 correction hint 但解读不稳定，5/5 稳定性验收在 judge 修复前天然不可达，不要因单次达标样本误判已修复**。intent/evidence 输出正常无臆造；known-good 向量（SyncStaticMeshAssetMetaDT）仍排第 1。结论不变：在线判分问题而非检索/部署问题，不要回滚部署或改 rescue，杠杆在 judge prompt 强制识别 correction 替代关系、换 judge 模型或成对比较。
-</memory>
 
-<memory category="troubleshooting">
 **只读 LLM 纠错裁决探针实证：kimi-k3 `thinking={type:disabled}` + max_tokens=500 可 5/5 稳定输出严格 JSON（单次 3.9–7.8s），且 2a32 的 correction_evidence 数据本身可裁决——此前 5× 纠错验收失败的根因进一步锁定在 judge 集成层（token 预算/thinking），不是证据数据不足**（2026-09-01 NAS 生产实证，全程只读）。判读「更新 model 数值」query：5/5 applies=true、corrected_term=「更新 model 数值」、resolved_intent=Flask-Migrate/Alembic schema 发布流程、old_answer_superseded=true（旧 ORM「改行值」答案答非所问）。对照前两条 judge 失败模式：「禁 thinking」修复方向获直接证据——thinking enabled 时单次 34–64s 且 max_tokens=1600 被 thinking（实测 2578 tokens）吃光截断；disabled 时 500 tokens 即充裕。探针构建方法：复用服务端 helper `explicit_correction_evidence()` 取纠正 memory 的 502 字符证据窗、`memory_excerpt()` 截 1200 字符取旧 memory 摘要，不写 judgment、不调 search-v2、不回显正文，严格 JSON schema {applies, corrected_term, resolved_intent, old_answer_superseded, rationale} 连跑 5 次独立解析。可重跑脚本留存 NAS `/tmp/memory_hub_llm_probe.py`（不含凭据/正文）。
-</memory>
 
 ## 纠错验收结案：judge12 修复生效，`attempts` 字段是 resolver 触发的判读信号（22f9fb7 实证）
 
-<memory category="common-patterns">
 **commit 22f9fb7（policy_version=`v2-fts-judge12-llm`）生产验收 5/5 通过，前述 judge 失败链（token 预算/thinking/评分抖动）结案**：纠错向量（`admin_sun_depot_7184` / 「更新 model 数值」/ limit=6 / quality_mode=llm 连跑 5 次）5/5 HTTP 200，纠正 `01a0576b-2a32-7275-bb07-62fcdf8ad53e` 5/5 返回且唯一保留（candidates=10 → kept=1），旧错 `01a0576b-2674-7e2d-8bec-2d6538b081fa` 5/5 被过滤；judge 已正确执行替代规则——纠正 rating=3、intent=Flask-Migrate/schema 发布语义、rationale/evidence 有显式纠错留痕，旧错 rating=0、conflict 标记被较新纠正 superseded。**新判读信号：judgment `attempts` 暴露管线级数——纠错 query attempts=2（resolver+judge 两阶段），known-good（maindev/SyncStaticMeshAssetMetaDT）attempts=1；known-good 回归断言 attempts=1 即证明普通请求未触发 resolver、无额外 LLM 调用**。实测 llm 单次 32–73s，出现超出此前 ≥70s 预算的样本（73s），验收超时按 ≥80s 留余量。验收留痕存 NAS `data/acceptance-<short-sha>/`。
 
 定版机制：仅候选池含 `correction_hint` 时，用 thinking-disabled、max 500 output tokens 的 resolver 比较原 query、纠正原句与词面 top-3 alternatives，输出 resolved intent / correction rank / superseded ranks；corrected term 必须实际存在于 query，非法或不可用即 503 fail-closed。主 judge 改用 resolved intent，服务端确定性把纠正 rank 置 3、被替代 rank 置 0，并把原文 evidence、替代 conflict 与最终 intent 落库。该 case 两条 memory 都已 indexed 且纠正正文完整，FTS 原始 rank≈12、rescue 后 judge rank=9，所以完整故障链是“先取不到、后判不对”，不是后来会话未学习。本机 Pi 同链路 27.1 秒生成 `20260831T164115Z-smoke-flask-migrate-judge12-01a058b1-f8f5-76f6-bc30-750c5256e495.md`，摘要“Flask模型更新与数据库迁移”，含纠正 ID、不含旧错 ID。验收不得只抽一次成功样本，至少同 query 连跑 5 次并核对两条 judgment。
-</memory>
 
 ## f9ca0bc（schema v8 写入侧事实演进关系）验收：当前问法通过，历史问法召回未证实（2026-09-01 实证）
 
-<memory category="troubleshooting">
 **commit f9ca0bc（SCHEMA 7→8：memory_relation_analyses + memory_relations 两表，graphiti overlay 新增 POST /memory-relations 写端点）生产部署验收通过，但「历史问法仍可查回旧 memory」未证实，且 resolver 有偶发 503**（2026-09-01 NAS 实证）：全量 pytest 247 passed、schema_migrations=8、pilot 关系分析 51s completed（SUPERSEDES 边真实落入 Neo4j 两端 Episodic 之间，`graphiti.add_memory_relation` outbox completed；高思考单次分析可到 180s，轮询不要提前判超时）。overlay 源码唯一出处是 memory-hub 仓库 `deploy/graphiti-0.22.0/routers/retrieve.py` + `dto/retrieve.py`，同步到 memory-center 生产 patch 路径后 bind mount 进 prod graphiti(:8005)；candidate 实例(:8015)已确认**无**该写端点，不要给它加。新验收向量（当前问法）：`project=admin_sun_depot_7184, query='admin_sun_depot_7184 pyautomation 后端现在应该如何更新 model 数值？', quality_mode=llm, limit=10` → HTTP 200、kept=1 仅新 memory `01a0576b-2a32-…`、旧 `…2674…` rank2 rating=0 且 conflict 标注被显式替代、policy 含 `judge13-evolution`。**两条已知未裁决缺陷**：① 历史问法（'以前错误的 model 数值更新做法是什么？'）下旧 memory 未进 FTS top-30 候选池、resolver 把历史意图改写为当前意图——SUPERSEDES 后旧 memory 物理保留完好（status=indexed、Neo4j 节点与入边均在），按历史意图的检索召回**当时未被证实**——**已于 ce3efee 部署验收（2026-09）闭环证实**：同一历史问法 HTTP 200，旧 memory `…2674…` rank 1（rating 3）保留、纠正 `…2a32…` rank 2，历史意图召回正常；② resolver 偶发 503 `RETRIEVAL_CORRECTION_RESOLVER_INVALID_RESPONSE`（fail-closed），重试即恢复，属已知抖动不是部署回归。
-</memory>
 
 ## ce3efee 验收：known-good 向量 rank-1 断言在 quality_mode=llm 下天然抖动（2026-09 实证）
 
-<memory category="troubleshooting">
 **known-good 检索验收不要断言「期望 memory 排第 1」，只断言 presence + HTTP 200 + attempts=1 + 零 resolver 错误**（ce3efee 部署验收实证）：maindev / `SyncStaticMeshAssetMetaDT` / limit=10 单次，期望 memory `01a043eb-b994-7ecb-bd36-49aec0e282aa` 在场但 rank 2——judge 给竞争候选 rating=3、期望 rating=2，纯 LLM 排序波动，HTTP 200 且无任何错误码。同批 62 条 retrieval_judgments 全 completed、零 `RETRIEVAL_CORRECTION_RESOLVER_INVALID_RESPONSE`/unparseable resolver 失败（此前 f9ca0bc 记的偶发 resolver 503 本次零复现，「已知抖动非回归」结论不变）。rank-1 未达不是部署回归、不构成回滚依据；对照纠错向量（5/5 通过）与 known-good 的 attempts=1（未触发 resolver）即可区分 judge 排序抖动与真实检索故障。
 
 **事后根因诊断（2026-09-01 只读专项）把「纯排序波动」细化为「裸标识符 query 歧义」**：该 retrieval 的 FTS BM25 期望 8.573 > 竞争 7.033、fusion RRF 也第一——检索器始终排对，是 judge13 对裸工具名 query 认为「工具概览」memory 更贴合意图（rating 3 vs 期望 2），属可辩护的意图歧义、不是 judge 错误；同一 project 换 answer-level 问法「SyncStaticMeshAssetMetaDT 删除了多少行，最终还剩多少行？」连跑 3 次 quality_mode=llm，3/3 期望 rating=3 排第 1、竞争者 rating=1 被过滤（单次 6.2–7.3s）。**rating 顺序/rank-1 类断言只对 answer-level 自然语言问法有效；裸标识符 query 只断言 presence**。两候选关系为 complementary（各有独有内容），非 duplicate。
-</memory>
 
 ## 候选 K 离线门禁
 
@@ -310,12 +276,8 @@ K=3 定版证据：三组 StrongHit、AnswerHit、expected Recall@3 均为 1.0�
 
 ## 写侧关系分析候选 K（memory_relation_analyses）前缀统计
 
-<memory category="common-patterns">
 **写侧关系分析的 candidate K=10 不要凭直觉下调——现网前缀统计（2026-09-01，ce3efee 后生产库临时副本只读聚合 result_json）显示约 1/5 关系边来自 target_rank>3**：69 条 completed analyses / 73 条 relations，50/69（72%）跑在 candidate_count=10；target_rank >3 有 14/73（19.2%）、>6 有 5/73（6.8%）、>8 有 3/73（4.1%）；SUPERSEDES（n=11，stale-fact 替代这个最关键类别）>3 有 2 条、>6 有 1 条，最远落在 rank 10。K 从 10 砍到 6 会损失 ~7% 关系边且恰好牺牲 SUPERSEDES 长尾，当前证据不支持收紧；要调 K 必须先重跑同一聚合确认长尾占比已下降，不要部署试阈值。
-</memory>
 
 ## 写侧关系分析 excerpt 预算定论：维持 new=6000 / candidate=2400，自适应分档已被离线模拟否决（2026-09 实证）
 
-<memory category="common-patterns">
 **memory evolution 写侧 excerpt 预算（新 memory 6000 字符、每个 candidate 2400 字符）已实证 100% 保留全部 accepted 关系证据，不要收紧**（2026-09 ce3efee 生产库临时副本只读审计：67 completed analyses / 73 relations，基线 73/73 new+old evidence 全保留）。三档自适应/收紧方案全部不达标：P1 保守分档（6000；rank1-3=2400、4-6=1800、7-10=1400）保留 100% 但总 excerpt 字符仅省 8.1%（p50 6.4% / p95 13.8%）——**多数 distilled_content 本就短于 cap，按 rank 收紧几乎咬不到字符**；P2 中度（5000；2000/1600/1200）省 12.3% 但丢 3 条关系证据、含 1 条 SUPERSEDES；P3 统一（5000；全 1800）丢 2 条。丢失全部是 old_evidence 落在更紧的 candidate 摘要之外（rank-1 与 rank-10 候选）。无方案同时满足 100% 保留 + ≥15% 节省，结论：保持 6000/2400；将来要重提收紧，必须先重跑同一离线模拟证明 distilled_content 长度分布已变。审计方法两条铁律：① 证据校验必须直接复用服务端 `memory_hub.application.retrieval.memory_excerpt` 原函数与 `parse_memory_evolution` 的 normalization/ellipsis 语义，自写近似会误判保留率；② 节省估算必须逐 candidate 重算实际摘要长度，禁止用 cap 直接相乘。写侧成本规模参考（45 条 organic post-deploy analyses）：candidate 来源 fts-only 236 / fts+graph 101 / graph-only 77 / recency-only 0，candidate_count p50/p95=10，prompt_chars p50≈18.8k / p95≈23.1k，input_tokens p50≈6.2k / p95≈8.6k，单次分析延迟 p50 26s / p95 76s（轮询超时按此留余量）。
-</memory>

@@ -255,9 +255,7 @@ AI review 的代提交**不是原子的**。approve 落库后 `_trigger_auto_sub
 
 ## 注意事项
 
-<memory category="troubleshooting">
 **deploy.sh 双脚本分叉（2026-09-04 已修复）**：等待空闲机制 `wait_for_idle`（轮询 `/server_status/busy`，连续 2 次空闲才 kill，上限 5 分钟）CL 1427（2026-09-03）起只进了 depot 版 `/data/py_automation/backend/deploy.sh`；skill 版 `~/.pi/skills/auto-server-deploy/scripts/deploy.sh` 曾长期没有（停留 08-29 版），而两份 SKILL.md 快速开始都指向它 → 按 skill 文档部署 = 绕过等待保护直接 kill -9。2026-09-04 起 skill 版后端段改为委托 depot 版执行，分叉消除。busy 语义注意：AI review 进 `await_compile` 后构建跑在 TeamCity 上，服务器侧只是 DB 状态，busy 判空闲是**正确的**，重启无损（新进程会正常收 `tc_callback` 续跑）。机制细节与残留缺陷（TOCTOU 窗口、PID 文件捷径）见 [references/deploy-wait-for-idle.md](references/deploy-wait-for-idle.md)。
-</memory>
 
 - **P4 字符集**：服务器为 Unicode 模式，必须设置 `P4CHARSET=utf8`，否则 sync 会失败
 - **环境**：仅在已核实的 auto-server 会话本地执行；异机先路由

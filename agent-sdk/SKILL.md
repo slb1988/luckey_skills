@@ -151,14 +151,11 @@ pypiserver 宿主 `192.168.2.13`（包存储 `/home/dev/pypi-server/packages/`�
 4. **验证**：`curl --noproxy 192.168.2.13 http://192.168.2.13:8080/simple/pyauto-agent/` 列出新版本。
 5. 版本号与源码改动走正常 P4 流程提交。
 
-<memory category="troubleshooting">
 派发方视角：a2a_send 后「中断/无结果」≠ 平台任务失败。平台任务一旦派发成功即独立运行至完成，
 与发起进程生命周期解耦——发起派发的进程（如 Pi）在派发后退出或被新会话替换，只丢失本地
 结果回传（新会话文件里不会再有原 A2A 结果记录），平台侧任务照常成功。排查顺序：先按任务 ID
 在平台侧核对真实状态（**绝不重复派发**，会生成重复任务），再回头查旧进程退出原因。
-</memory>
 
-<memory category="troubleshooting">
 `pyauto-computer 0.4.4` 的 supervisor 依赖 `<workroot>/.pyauto/host.pid` 判断受管 host 是否存活，
 不以端口监听或平台 online 为准。健康 host 丢失 PID 文件后，supervisor 会约每 10 秒重复拉起；
 原进程仍占端口时，新 host 以端口占用错误退出（Windows `WinError 10048`；macOS/Linux
@@ -166,23 +163,18 @@ pypiserver 宿主 `192.168.2.13`（包存储 `/home/dev/pypi-server/packages/`�
 预防性的装机顺序见 [pyauto-computer](references/pyauto-computer.md)「装机顺序」。
 因此平台心跳或 `btw` 可显示 agent 空闲正常，仍须将端口 owner、PID 文件和 supervisor 日志交叉核对；
 `current_run.log` 是历史记录，不能单独证明当前仍有任务。
-</memory>
 
-<memory category="troubleshooting">
 「本机端口在听、agent-card 经 127.0.0.1 可查」≠ 平台 online：host 的 `public_url` 在进程
 启动时探测并终身固化，wg0 后启/VPN 重编号后平台回抓超时 → `register rejected` 循环 →
 僵尸（平台 offline，本机看似健康）。权威判据只看 host.log：平台 IP 回抓 card 200 +
 `registered: agent_id=`。恢复与验证步骤见 [pyauto-computer](references/pyauto-computer.md)
 「僵尸 host」。
-</memory>
 
-<memory category="troubleshooting">
 「本机偶偶有黑框/控制台窗口一闪而过」可直接排除 agent 链路：pyauto-computer 的 supervisor 与
 host agent 全部是 `pythonw.exe` 无窗口进程，其拉起的子进程统一带 `CREATE_NO_WINDOW`/
 `DETACHED_PROCESS`，Windows 上不可能产生可见控制台窗口——转查本机计划任务等带控制台的
 周期性脚本。无窗口架构下的健康判据：`host.pid` 记录的 PID 与 agent 端口实际 owner 一致
 （不一致才怀疑 0.4.4 循环拉起），agent-card HTTP 实时可达即服务正常。
-</memory>
 
 ## 深入参考（按需查阅，正文不再展开）
 

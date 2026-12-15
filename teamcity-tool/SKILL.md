@@ -139,62 +139,14 @@ when idle) then `nohup bin/agent.sh start`.
 Composite Flow 不占 Agent；其 Agent 栏为空不是故障结论。显式 requirements 之外，
 还要查看 runner/参数引用的隐式要求。已入队快照与当前配置、业务侧 build ID 关联分别核实。
 
-<memory category="common-patterns">
-To allow exactly several named agents, use one `teamcity.agent.name` `matches` requirement with anchored alternation, e.g. `^(?:WinBuilder1|WinBuilder4)$`. Separate TeamCity requirements are ANDed, so two `equals` requirements cannot express this OR. Replace any existing name requirement rather than stacking another; for versioned settings, make the equivalent Kotlin DSL change (`requirements { matches(...) }`) so a UI-only edit is not overwritten.
-</memory>
+### 相关故障
 
-<memory category="common-patterns">
-PLN 的 Win64 AI Review 使用专属 `TaskBuildUEWindows` 与 `TaskAiReview` 收窄 Windows/WinBuilder 路由，
-不需要历史 Linux 交叉编译方案的 `env.LINUX_MULTIARCH_ROOT`。共享 Sync/Unshelve 保持通用；
-CodeGraph 的 Linux 编译链独立保留。同机组靠 snapshot 边取兼容性交集，不给共享节点追加专属能力门。
-</memory>
-
-<memory category="code-locations">
-PLN_TaskAiReview 的 AI Review 工具链现居 **DevOps depot** `DevOps/AiReview/`（ws:autoserver-deveops，本机 `D:\work\admin_sun_depot_7184`）——Task_AiReview 经 Resolve DevOps Toolchain Root 同步后以 devops_root 绝对路径调用；MainDev `Tools/AiReview/` 副本已删除（pending CL 133371）。`STREAM_MISMATCH` 报错出自 `AiReviewContextCollect.py`。**2026-09 起混合 stream CL 不再硬失败**：目标 stream 外文件不进 diff、只在 diff 头部记 SKIPPED 节（列前 20 条；实测 CL 130205 目标 MainDev 时 Wwise 的 a.cpp 被跳过），整 CL 都在目标 stream 外才 exit 3。注意该实测早于 MergeGate（CL 130496）引入：此后含 client view 外文件的混合 CL 会先被 MergeGate 拦下 exit 6（skipped_out_of_view 未被门禁消费），走不到 SKIPPED 路径。定版契约：workspace 保持 MainDev 不迁 MainDev_Wwise，视图外文件属预期并由门禁容忍——见 pyauto-aireview/references/review-toolchain.md §2；修复 pending DevOps CL 1796（提交前线上仍 exit 6）。上游 Unshelve 的混合 CL 映射与基线校验边界见 [FlowAiReview 参考](references/flow-aireview-pipeline.md)。
-</memory>
-<memory category="troubleshooting">
-PLN_TaskAiReview 观测性两个结构性事实（build 18399 实证，2026-09）：
-① 编译日志采集是**静默降级**——Collect 步 `--tc-dep-suffix` 必须与链上实际编译节点同名（现 `TaskBuildUEWindows`，链定义见 build-chain-parameters.md）；不匹配不报错，`Saved/ai_review/build_log_tail.txt` 只剩 ~94B 说明 stub，AI 在无编译日志下评审。已发根因：脚本默认值滞留 `TaskBuildUELinux`、文档声称已对齐而代码没有。评审输出缺编译证据时先查该文件大小，别怀疑模型。
-② Pi_Agent_Review 步 pi stdout 全量重定向进 `pi_out.txt`，TC 日志天然只剩一行 exit code——透明化只能靠运行中心跳（pi_out/session 字节增长）+ 结束后回放 `Saved/ai_review/sessions/*.jsonl`（含工具调用序列与 thinking）；该目录跨构建累积，必须按 mtime ≥ 启动时刻过滤本轮会话。模型输出写进 TC 日志前一律 `##teamcity` 转义，防伪造 service message。
-</memory>
-
-<memory category="troubleshooting">
-编译错误漏报致 AI 误判 approve 的根因（Review 1225 / CL 136816 / build 29103 查明，修复 pending DevOps CL 1924）：编译步实为 python runner 调 Build.sh，日志行前缀是 `[Python run]` 而非 `[exec]`/`[Step N/M]`（29103 真实日志 512 行编译输出全部如此，Windows 链 build 29110 同样 483 行）——`DevOps/TeamCityLogParserInformer.py` 格式 1c/1d/1e/1f/1g 的行首锚定不含该前缀，编译错误零解析，报告写 "0 Errors, 0 Warnings" 且 meta report_present:true，Collect freshness 门（gate_protocol 1）认证通过，AI 采信 approve 而页面显示编译失败。修复：锚定兼容 `[Python run]`；--ai-review 模式 REST 核对构建状态，FAILURE 且 0 Error 命中 → 报告降级 Unknown Error + rc=5，Report 步 kts 据 rc=5 在 meta 写 degraded，Collect 对 degraded 一律非 fresh。教训：informer 新格式样本必须取自真实构建日志全行（含步骤包装前缀），仅凭 TC 页面渲染形态写正则必然漏配。
-</memory>
-<memory category="troubleshooting">
-同一漏配类的第二实例（build 33504 / PL_BuildProjectWindows，修复 pending DevOps CL 1982）：UE 并行 cook 的错误/警告行在 `Error:`/`Warning:` 与磁盘路径之间带 `[CookWorker N]: ` 中缀、且 `[AssetLog]` 后有一个空格——格式 3a/3b 的 `Error:\s+(?:\[AssetLog\])?([A-Z]:\\...uasset)` 全 MISS → `Found 0 unique file paths` → `--use-cl-author` 兜底捞出 sync 范围 HEAD CL 提交人（郑道明）而非报错资产真实修改者（jiangheng）。修复：`(?:\[[\w ]+?\d*\]:\s+)*(?:\[AssetLog\]\s*)?` 允许零个多个 worker 中缀 + AssetLog 后空白；验证口径 Error 6/6、Warning 74/74 命中且 find_modifiers 返回 jiangheng。informer 经构建机现 sync //depot/DevOps 分发，CL 提交即生效。
-</memory>
-<memory category="troubleshooting">
-AI 评审看不到 warning 的采集侧根因（2026-10 查明）：`DevOps/AiReview/AiReviewContextCollect.py`（DevOps depot）的 `LOG_ERROR_RE` 只匹配 `error|fatal|failed`，**不含 warning**——`build_log_tail.txt` 结构性漏掉全部警告（informer PREVIEW 里仅 `Summary: 0 Errors, N Warnings` 这行碰巧命中 error 关键字，正文全漏）。只在构建里加 warning 分析没用，AI 侧必须走独立报告文件通道；不要把 warning 扩进 `LOG_ERROR_RE`——tail 有 50KB cap，warning 量大反而挤占 error。
-</memory>
-
-<memory category="code-locations">
-评审链缺 AS 检查的对照实证（build 18686 vs 18708）：`PL_BuildUgsBinaries` Step 11 `AngelScript Compile Check` = `UnrealEditor-Cmd.exe <uproject> -run=AngelscriptTest -as-force-preprocess-editor-code -NullRHI -nosplash -unattended`（非零退出炸构建），Step 17 `Log Analysis Report`（execute_always）调 informer `--log-level All --warning-categories angelscript,cpp_game`；`PLN_TaskBuildUEWindows` 只 3 步、informer 仅 `--job-result=FAILURE` 时跑。TaskAiReview 对 TaskBuildUEWindows 的 snapshot 依赖是 on-failure=`RUN_ADD_PROBLEM`（已 REST 核实）——编译步炸构建**不阻断**评审，评审照跑且 AS error 经日志匹配进 `build_log_tail.txt` 被 AI 看到。
-</memory>
-
-<memory category="troubleshooting">
-TaskAiReview 的"停用"实为占位放行（2026-09 核实）：`paused=false`、6 步全 enabled，但 `Pi_Agent_Review` 的 18 行脚本不启动 Pi，固定写 `verdict=approve, risk_score=0`（摘要自称 temporarily disabled）；前一版还带 300 秒超时放行。绿色构建（如 #18820）只证明占位链跑通，**不证明 AI 评审过**——验收以 `Saved/ai_review/sessions/*.jsonl` 出现真实会话为准，不看构建颜色。恢复真实评审必须同时删掉占位脚本与超时放行，不能裸回退到带超时放行的旧 CL。
-</memory>
-
-<memory category="code-locations">
-TaskAiReview 旁路/开关设计依赖的 Publish 契约（2026-10 读码核实）：Publish 步脚本 `DevOps/AiReview/AiReviewResultPublish.py`（DevOps depot）只校验 `pi_out.txt` 里 JSON 的 verdict ∈ {approve, reject, needs_discussion}，并强制覆盖 cl/stream/url 元数据——占位 verdict=approve 的 pi_out.txt 与真实评审输出走完全相同的已验证解析发布路径。因此加 review/bypass 模式开关只需在 Pi_Agent_Review 步内分支（bypass 写占位 pi_out.txt 后 exit 0），Publish/Collect/Cleanup 零改动；开关做成 select 参数时，TC UI 改参数值（patches 模式）或 Run Custom Build 覆盖即时生效，回滚不需要紧急 P4 提交。
-</memory>
-
-<memory category="troubleshooting">
-构建机跑真实 Pi_Agent_Review 的两个逐机环境前置（WinBuilder3 当时两者都缺）：① 本机配置 A2A token；② 经 VPN 直连 Memory Hub `http://10.77.77.6:9287`（VPN-only，无域名/中转/公网兜底）。扩展单测通过 ≠ TC headless agent 内可用——单测不覆盖 token 注入与 VPN 连通，灰度必须逐机实测；兼容机共三台 WinBuilder1/3/4，只验一台不能宣称全可用。
-</memory>
-
-<memory category="common-patterns">
-TC Windows runner 上凡打印非 ASCII 的 python 步骤必须配 `env.PYTHONUTF8=1`：runner 已 `chcp 65001`，但 python stdout 走管道时退回系统 locale（cp936），二者错位即中文乱码（TaskAiReview summary 乱码根因）。kts 参数区加一行即对所有 python 内联步生效。
-</memory>
-
-<memory category="troubleshooting">
-Log Analysis Report 步静默放行的 P4 优先级根因（build 18869 查明，2026-09）：DevOps bootstrap 用 **env** `P4PORT=192.168.2.13:1666`（unicode 服务器）+ 命令行 `-C utf8` sync informer，但步骤 cwd 是 checkout 根（如 `F:\WinBuilder1_MainDev`），**其中躺着游戏工作区的 `.p4config`（`P4PORT=192.168.2.236:1666`，非 unicode）——P4 优先级：命令行 > P4CONFIG 文件 > 环境变量**，于是 p4 连到 .236 带 `-C utf8` 被拒（"Unicode clients require a unicode enabled server"），全部 p4 命令失败 → `devops_root` 落兜底空目录 → informer 缺失 → `skip report` → 整步按设计 exit 0 放行。后果链：`Saved/ai_review/build_log_analysis.txt` 不生成 → TaskAiReview 的 AI 无 warning 证据判过（AS Compile Check 只拦 error，warning 唯一捕获通道就是该报告）。识别：meta sidecar `report_present:false` + 报告文件缺失/stale。正确修法是 `p4 -p <port>` 提到命令行（优先级最高），同款 bootstrap 块有 3 处（TaskBuildUEWindows.kts 的 Report+Notification 步、TaskAiReview.kts 通知引导段）。
-</memory>
-
-<memory category="troubleshooting">
-「构建结束不掉」通常是 TC 两阶段停止机制的延迟，不是僵尸进程（build 18808 实证，2026-09）：第一次点 Stop 只发优雅取消请求，UE commandlet 不响应中断时构建卡在「statusText=Canceled 但 state=running」可达数分钟；第二次点 Stop 才触发 agent 侧强制杀进程。处置顺序：REST 查 `state`/`running`/`statusText` → 登 agent 机查残留进程（UnrealEditor/UnrealBuildTool/ShaderCompileWorker）→ 两者都干净就不要重启 server/agent 服务，再点一次 Stop 或等其落地即可。
-</memory>
+| 排查场景 | 参考 |
+|---|---|
+| 允许多台 Agent、Windows 路由与构建机前置条件 | [agent-requirements](references/agent-requirements.md) |
+| 评审工具位置、编译日志、warning 漏采与参数遗漏 | [review-collection](references/review-collection.md) |
+| 评审暂停、旁路方案与 Publish 约束 | [review-bypass](references/review-bypass.md) |
+| Python 编码、P4 参数优先级与构建取消 | [runner-cases](references/runner-cases.md) |
 
 ## Troubleshooting build failures
 

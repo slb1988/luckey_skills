@@ -3420,6 +3420,21 @@ def markdown_json_lines(value: Any) -> List[str]:
     return markdown_fenced_lines(json.dumps(value, ensure_ascii=False, indent=2), "json")
 
 
+def redact_recall_credentials(text: str, config: Config) -> Tuple[str, List[str]]:
+    """Apply the same credential filters to audit inputs and agent-facing text."""
+    changes = []
+    if config.api_key and config.api_key in text:
+        text = text.replace(config.api_key, "[REDACTED]")
+        changes.append("configured_api_key_redacted")
+    text, count = re.subn(
+        r"(?i)(\b(?:authorization\s*:\s*bearer|(?:api[_-]?key|access[_-]?token|password)\s*[:=])\s*)[^\s\"'`,;]+",
+        r"\1[REDACTED]", text,
+    )
+    if count:
+        changes.append("credential_assignment_redacted")
+    return text, changes
+
+
 def recall_prompt_audit(value: Any, config: Config) -> Dict[str, Any]:
     """Local-only input, never reconstructed from a retrieval query or uploaded."""
     if not isinstance(value, dict) or not isinstance(value.get("text"), str):
@@ -3435,16 +3450,8 @@ def recall_prompt_audit(value: Any, config: Config) -> Dict[str, Any]:
     if stripped != text:
         text = stripped
         changes.append("skill_wrapper_removed")
-    # Credentials belong in ~/.env, not receipt bodies. Never include their values in metadata.
-    if config.api_key and config.api_key in text:
-        text = text.replace(config.api_key, "[REDACTED]")
-        changes.append("configured_api_key_redacted")
-    text, count = re.subn(
-        r"(?i)(\b(?:authorization\s*:\s*bearer|(?:api[_-]?key|access[_-]?token|password)\s*[:=])\s*)[^\s\"'`,;]+",
-        r"\1[REDACTED]", text,
-    )
-    if count:
-        changes.append("credential_assignment_redacted")
+    text, redactions = redact_recall_credentials(text, config)
+    changes.extend(redactions)
     digest = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()
     return {"status": "recorded", "source": value.get("source", "explicit_local_input"),
             "source_ref": value.get("source_ref"), "encoding": "utf-8",
@@ -4247,6 +4254,7 @@ def remember_recall_navigation(config: Config, project_id: str, user_id: str,
 
 def command_search(args: argparse.Namespace, config: Config) -> int:
     started = time.monotonic()
+    agent_output = getattr(args, "agent", False)
     # Opt-in stdin is local transport only. CLI/tool query is NOT the user's raw prompt.
     prompt_audit = recall_prompt_audit(
         read_hook_input() if getattr(args, "audit_prompt_stdin", False) else None, config
@@ -4264,7 +4272,8 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
             explicit_summary=getattr(args, "summary", None),
         )
         if not profile_is_ready(profile):
-            print(setup_reminder(config, profile), file=sys.stderr)
+            if not agent_output:
+                print(setup_reminder(config, profile), file=sys.stderr)
             raise HubError("client identity is not configured", error_code="CLIENT_NOT_CONFIGURED")
         assert profile is not None
         project_id = args.project or project_id_for_cwd(
@@ -4427,7 +4436,20 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
             output = json.dumps(payload, ensure_ascii=False)
             print(output)
         else:
-            output = "\n\n".join(part for part in (context, experience_section) if part)
+            body = context
+            if agent_output and not body:
+                # Old servers may legitimately return just {"results": []}.
+                withheld = (
+                    bool(facts or server_injection_context)
+                    or (injection_context_status or "").startswith("suppressed_")
+                    or injection_context_error not in (
+                        None, "missing_injection_context", "legacy_search_has_no_injection_context",
+                    )
+                )
+                body = "[memory-hub:suppressed]" if withheld else "[memory-hub:empty]"
+            output = "\n\n".join(part for part in (body, experience_section) if part)
+            if agent_output:
+                output, _ = redact_recall_credentials(output, config)
             if output:
                 print(output)
         trace_event(
@@ -4477,7 +4499,10 @@ def command_search(args: argparse.Namespace, config: Config) -> int:
         payload = {"outcome": outcome, "error": diagnostics}
         if args.json:
             print(json.dumps(payload, ensure_ascii=False))
-        print("memory hook search failed: %s" % json.dumps(diagnostics, ensure_ascii=False), file=sys.stderr)
+        if agent_output:
+            print("[memory-hub:error]")
+        else:
+            print("memory hook search failed: %s" % json.dumps(diagnostics, ensure_ascii=False), file=sys.stderr)
         exit_code = 2 if diagnostics["code"] == "CLIENT_NOT_CONFIGURED" else 1
         trace_event(config, "search", {
             "source": getattr(args, "source", None),
@@ -6486,7 +6511,10 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--referenced-project", action="append", default=[])
     search.add_argument("--limit", type=int, default=10)
     search.add_argument("--max-chars", type=int, default=4000)
-    search.add_argument("--json", action="store_true")
+    search_output = search.add_mutually_exclusive_group()
+    search_output.add_argument("--json", action="store_true")
+    search_output.add_argument("--agent", action="store_true",
+                               help="Print approved context, rendered references and empty/suppressed/error markers only")
     search.add_argument("--write-result-file", action="store_true")
     search.add_argument("--audit-prompt-stdin", action="store_true",
                         help="local-only JSON {text, source, source_ref}; never sent to Hub")
@@ -6614,9 +6642,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
-    config = Config.from_environment(
-        default_agent_id=getattr(args, "source", None)
-    )
+    try:
+        config = Config.from_environment(default_agent_id=getattr(args, "source", None))
+    except (OSError, ValueError, RuntimeError):
+        # Configuration failures may include raw environment values or local paths.
+        if args.command != "search" or not args.agent:
+            raise
+        print("[memory-hub:error]")
+        return 1
     if args.command == "configure":
         return command_configure(args, config)
     if args.command == "capture":

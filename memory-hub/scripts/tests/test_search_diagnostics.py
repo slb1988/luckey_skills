@@ -9,7 +9,7 @@ from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from memory_hook import Config, HubClient, UserProfile, build_parser, command_search
+from memory_hook import Config, HubClient, UserProfile, build_parser, command_search, main
 
 
 class SearchDiagnosticsTest(unittest.TestCase):
@@ -124,3 +124,55 @@ class SearchDiagnosticsTest(unittest.TestCase):
         self.assertEqual((code, output), (1, ""))
         self.assertIn("REQUEST_TIMEOUT", stderr)
         self.assertNotIn("secret", stderr)
+
+    def test_agent_emits_only_approved_context_and_rendered_references(self):
+        self.args = build_parser().parse_args(["search", "needle", "--project", "project-a", "--agent"])
+        response = {
+            "results": [{"text": "raw candidate"}], "audit": {},
+            "quality": {"stage_b": {"status": "completed"}},
+            "injection_context": "已确认\n- 结论 secret-test-key",
+        }
+        with patch("memory_hook.request_user_profile", return_value=self.profile), \
+                patch.object(HubClient, "request", return_value=response) as request, \
+                patch("memory_hook.recall_extra_sections", return_value=("相关经验 password=hidden", {})), \
+                redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(command_search(self.args, self.config), 0)
+        self.assertEqual(request.call_args.kwargs["json_body"]["limit"], 10)
+        self.assertEqual(stdout.getvalue(), "已确认\n- 结论 [REDACTED]\n\n相关经验 password=[REDACTED]\n")
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_agent_distinguishes_empty_and_withheld_context(self):
+        args = build_parser().parse_args(["search", "needle", "--project", "project-a", "--agent"])
+        for response, status in [
+            ({"results": []}, "empty"),
+            ({"results": [{"text": "raw candidate"}]}, "suppressed"),
+            ({"results": [], "audit": {}, "injection_context": "",
+              "quality": {"stage_b": {"status": "suppressed_not_actionable"}}}, "suppressed"),
+            ({"results": [{"text": "private"}], "injection_context": "unverified without audit",
+              "quality": {"stage_b": {"status": "completed"}}}, "suppressed"),
+        ]:
+            with self.subTest(response=response), \
+                    patch("memory_hook.request_user_profile", return_value=self.profile), \
+                    patch.object(HubClient, "request", return_value=response), \
+                    redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(command_search(args, self.config), 0)
+                self.assertEqual(stdout.getvalue(), "[memory-hub:%s]\n" % status)
+                self.assertEqual(stderr.getvalue(), "")
+
+    def test_agent_errors_keep_exit_status_without_diagnostics(self):
+        self.args = build_parser().parse_args(["search", "needle", "--project", "project-a", "--agent"])
+        for profile, expected in [(self.profile, 1), (None, 2)]:
+            self.profile = profile
+            code, out, err, _ = self.run_command(TimeoutError("secret-test-key"))
+            self.assertEqual((code, out, err), (expected, "[memory-hub:error]\n", ""))
+
+    def test_agent_hides_configuration_errors_before_search(self):
+        with patch("sys.argv", ["memory-hook", "search", "needle", "--agent"]), \
+                patch.object(Config, "from_environment", side_effect=ValueError("secret-test-key")), \
+                redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(main(), 1)
+            self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("[memory-hub:error]\n", ""))
+
+    def test_agent_and_json_are_exclusive(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            build_parser().parse_args(["search", "needle", "--agent", "--json"])

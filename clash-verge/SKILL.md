@@ -14,17 +14,11 @@ description: Clash Verge Rev（mihomo 内核）代理客户端的使用、排障
 5. **控制 API 走本机 IPC，不一定有 TCP 端口**。以运行时配置里的 `external-controller` / `external-controller-pipe` / `external-controller-unix` / `secret` 字段为准。
 6. **运行模式（Rule/Global）是运行时状态**。profile yaml 里的 `mode:` 只是初始值，GUI 切换只改运行时；排查时以 `GET /configs` 返回的 mode 为准，不要看 yaml 猜。
 
-<memory category="core-rules">
 节点导入入口的边界：Verge「订阅导入」只认返回 Clash YAML 的**订阅 URL**（机场后端一般按 UA 自动返回 Clash 格式，http 链接可直接导入）；`vless://`/`vmess://` 等**单节点分享链接不能直接导入**，需手工转成 Clash YAML 的 `proxies:` 条目，经「新建 → 本地（Local）」粘贴或把 yaml 文件拖进订阅页。协议支持：mihomo 内核原生支持 VLESS + Reality + `xtls-rprx-vision` flow（原版 Clash Premium 才不支持 VLESS），转换时分享链接里的参数可全部照抄。
-</memory>
 
-<memory category="core-rules">
 vless:// 分享链接 → mihomo YAML 字段映射：`uuid`/`server`/`port`/`network` 同名照抄；`security=reality` → `tls: true` + `reality-opts:`；`sni` → `servername`；`pbk` → `reality-opts.public-key`；`sid` → `reality-opts.short-id`；`fp` → `client-fingerprint`；`flow` 照抄；`encryption=none` 不落字段。Local profile 的启用语义：**点选启用一个本地配置会整体替换当前活动配置**（没带规则时等效 `MATCH,PROXY` 全局模式），不是"往现有订阅里加一个节点"；要把单节点注入现有订阅共存，用 Merge 的 `prepend-proxies`。
-</memory>
 
-<memory category="troubleshooting">
 Windows 本机的 mihomo 核心由 service 托管、独立于 UI 进程：**杀掉/退出 Clash Verge UI 不会断代理**（2026-09-22 误杀 UI 后实测 mixed 端口 7897 仍正常转发）。两个推论：① 「代理挂了」先核实是核心进程（verge-mihomo）没在跑、还是只是 UI 退了——只有前者才是代理真断；② 批量杀进程误伤 UI 不需要补救代理，重开 Verge 只是恢复托盘图标。
-</memory>
 
 ## 系统相关细节
 
@@ -58,15 +52,11 @@ CONNECT 隧道返回 200 之后 TLS 握手挂起、直到超时（curl 输出 `0
 | 两者都 000 超时 | 节点 IP 被封，换节点 |
 | cloudflare.com 也超时 | 节点到 Cloudflare 整体不通，换节点或换线路 |
 
-<memory category="troubleshooting">
 机场迁移入口域名 + 核心缓存旧 IP → 整组节点暴毙（2026-11-29 实测：IPLC.APP 机场把 cn15 入口从百度云 106.13.253.123 迁到 23.161.156.111，核心仍拨旧 IP，旧机已回收全端口 RST，OpenAI 分组全灭；与路由器/家宽无关）。特征：`dial tcp <IP>:<port>: connect: connection refused` 中 dial 的是**节点入口**不是目标网站；同入口域名的节点同时全灭（机场百来个节点共用 cn02/05/06/10/15/16/17/18 等少数入口域名），换同域名节点无效、换其他入口域名节点可绕开；RST 耗时是远端 RTT 量级（44ms+）而非 LAN 的 ~3ms，可据此排除路由器拦截。判根因三招：① 绑物理网卡直连旧 IP（python `setsockopt(IPPROTO_IP, 25, if_nametoindex('en0'))` 即 IP_BOUND_IF），全端口 RST=旧机已回收；② 取真实解析必须绕 TUN——TUN 下 dig 被 fake-ip 拦截返回 198.18.x.x 不可信，要绑 en0 直问 223.5.5.5 或手机 4G 查；③ 新 IP:port 家宽直连能通=家宽/路由器无罪。处置：重启核心强制重新解析（重开 Verge UI 或 socket `POST /restart`——核心常驻、DNS 缓存在进程里，`PUT /configs` 热重载不清）。预防：重要分组（如 OpenAI）首选固定自有 VPS 节点（直连 IP 不依赖机场域名解析），机场节点仅备份。关联坑：TUN gVisor 栈下经 TUN 的 `nc -vz`「成功」是本地协议栈即应答的假成功，不证明远端可达（与端口扫描假通同理）。
-</memory>
 
 ## 「网速慢」先别动 Clash：分层定位 + 跨网拥塞
 
-<memory category="troubleshooting">
 用户抱怨网速慢时，先 `route get <目标IP>` 确认走 en0（直连）还是 utun（代理）——本机国内流量默认直连，慢不一定是 Clash 的锅。本机是电信宽带，晚高峰跨运营商互联口拥塞是实测过的常见根因，本地无法修复，确认后直接告诉用户等高峰过，不要折腾本地配置。
-</memory>
 
 本机健康基线（电信宽带，网关 192.168.50.1）：ping 网关 ~3ms、ping 阿里DNS 223.5.5.5 ~9ms。分层定位，哪段炸了定位到哪：
 
@@ -99,11 +89,8 @@ intercom.io  intercomcdn.com
 
 **建议给 OpenAI 建独立 select 分组，不要直接指主代理分组**：OpenAI 封香港 IP，主分组一旦被切到香港节点就全灭；独立分组可以固定到美国/日本节点，不受日常切换影响。
 
-<memory category="troubleshooting">
 Antigravity（Google IDE）走代理四要点：① 内置 agent 组件不一定遵循系统代理，须开 TUN 模式兜底接管全部流量；② 出口节点须在支持地区——**香港不支持**，韩国/日本/美国可用，登录全程保持同一地区别中途换节点；③ 登录报 "Your current account is not eligible" **不是网络问题**，是 Google 账号地区被判不合格（绑 +86 手机号 / payments.google.com 付款资料在中国 / 注册地中国），解法：换外区注册的干净账号，或改付款资料地区（一年只能改一次）；④ OAuth 授权回调走 localhost，TUN 下不受影响，但浏览器若装了独立代理插件须让 localhost 直连。
-</memory>
 
-<memory category="core-rules">
 强制 Antigravity 固定走某 VPS 节点（与 profile 切换无关）的已实现方案（2026-11-24 macOS 验证）：**写全局 `Script.js`**（不是 Merge.yaml——Verge 2.x 全局 Merge 的 prepend-* key 不生效，这是坑），在 `main(config)` 里：① `config.proxies.unshift` 注入 VPS 节点（用独立命名如 `KR2-AWS首尔`，避免和订阅节点撞名）；② unshift 独立 select 分组 `Antigravity`（proxies=[VPS节点, DIRECT]，DIRECT 留调试后路）；③ 规则置顶：`PROCESS-PATH-REGEX,(?i)antigravity`（App 全家桶进程含 agent 组件）+ `DOMAIN,accounts.google.com` + `DOMAIN-SUFFIX,googleapis.com/googleapis.cn/gstatic.com/recaptcha.net/googleusercontent.com`（浏览器侧 OAuth 登录与 IDE 保持同一出口地区）。注意直接改 Script.js 后要重启 Verge UI 才重新生成运行时配置；验证用 `GET /rules` 看置顶 + `GET /connections` 看 chains。局限：Global 模式下 rules 全失效，此方案只在 Rule 模式管用。
 
 同法已加 AdsPower 指纹浏览器（2026-11-24 实测 17 条活动连接全部命中）：**一条 `PROCESS-PATH-REGEX,(?i)adspower` 全覆盖**——主程序在 `/Applications/AdsPower Global.app`，浏览器内核 SunBrowser 和 chromedriver 都在 `~/Library/Application Support/adspower_global/cwd_global/chrome_*/` 下，路径都含 adspower；独立分组 `AdsPower`（select: KR2+DIRECT）。提醒：AdsPower 每个浏览器环境自身可配代理，要测出 KR2 出口需把环境代理设为「不使用代理」，否则是在 KR2 之上再叠环境自己的代理（双重出口）。macOS 上做进程规则探针注意：**拷贝 /usr/bin 下的 Apple 签名二进制（curl 等）到其他路径运行会被 Gatekeeper 直接 Killed: 9**，探针要用自包含二进制，或直接启动真实 App 抓 /connections。
@@ -111,7 +98,6 @@ Antigravity（Google IDE）走代理四要点：① 内置 agent 组件不一定
 同法已加 Grok Bot（2026-11-25 实测 5 条活动连接全部命中）：一条 `PROCESS-PATH-REGEX,(?i)grok bot` + 独立分组 `Grok`（select: KR2+DIRECT）。Grok Bot 是 Electron 应用（`/Applications/Grok Bot.app`，bundle id `com.anysphere.sand`），主进程与全部 Helper 二进制都在该 .app 路径下。同法已加 Microsoft Remote Desktop 强制直连（2026-11-25）：`PROCESS-PATH-REGEX,(?i)microsoft remote desktop,DIRECT` + `PROCESS-NAME,Microsoft Remote Desktop,DIRECT`，**置顶于所有强制规则之前**（RDP 长连接高带宽，即使后续加了「全局走代理」的进程规则也不能被抢）。规则生效前已建立的 RDP 会话不会重匹配，重连后才走 DIRECT。
 
 注意：直接改 Script.js 后 **kill UI 进程再 `open -a "Clash Verge"`** 才会重新生成运行时配置——`osascript tell application quit` 对 Verge 无效（静默不退出，进程仍在），UI 重开后核心热重载新配置，不断现有连接。
-</memory>
 
 ## Global 模式的两个铁律
 
@@ -124,9 +110,7 @@ Antigravity（Google IDE）走代理四要点：① 内置 agent 组件不一定
 
 补充排查技巧：TUN 的 auto-route 不是两条 /1 了事，而是按排除范围**二分出整棵 CIDR 路由树**（排除的网段在树上留「洞」），路由全挂 metric 0——**同前缀下 metric 0 会赢过本机已连接的物理路由**。所以「明明是直连内网段却被代理」先看路由表（Windows: `route print -4 | findstr <网段>`），看到这种二分树模式就是 TUN 劫的。
 
-<memory category="troubleshooting">
 TUN 模式下 TCP 端口扫描结果不可信：TUN 网卡劫持 SYN，扫描器会大量「假通」（端口显示开放但无真实服务）。在本机扫网段/探设备（如找网络打印机）时，「端口开放」必须用真实协议响应验证（IPP GET、mDNS 查询等），不能信扫描器的 SYN 结果。
-</memory>
 
 ## mihomo 控制 API 速查
 

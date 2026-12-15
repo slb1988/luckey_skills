@@ -70,9 +70,7 @@ Based on the user interview, fill in these components:
 
 **Frontmatter pitfall — folded `description` blocks:** if `description` uses a YAML folded block (`description: >`), every continuation line must stay indented. A line starting at column 1 silently ends the block and gets parsed as a new mapping key, failing with "Implicit keys need to be on a single line" — which the harness surfaces at load time as a skill-conflict error pointing at that line, not as an indentation problem. This bites when editing long multi-line descriptions (common for trigger-rich descriptions); fix by re-indenting the stray lines, and after any frontmatter edit, sanity-check by loading the `---` block with a YAML parser.
 
-<memory category="core-rules">
 `description` has a **1024-character hard limit** — over-limit descriptions get truncated and `scripts/quick_validate.py` rejects them. When trimming an over-limit description, trigger recall lives in terms, not prose: keep every proper noun, pipeline/build-config name, and bilingual trigger phrase; instead compress functional verb lists, drop duplicate keywords/case variants, and merge trigger clauses ("Also trigger when the user reports…" → "or reports…"). Always re-parse the YAML frontmatter after the edit.
-</memory>
 
 **Project frontmatter format:** Keep `title` and `tags` at the top level. Preserve existing field locations, ordering, values and any original `metadata` block, including top-level `version`/`homepage`/`platforms` where already used; do not move fields under `metadata` to satisfy a validator. Adapt validation to the project's existing format instead.
 
@@ -111,6 +109,8 @@ skill-name/
 ```
 
 #### Progressive Disclosure
+
+Shared skills use plain Markdown. Keep essential decisions in the entry point and link conditional procedures from their owning topic. Synchronous memory blocks are reserved for project subdirectory skills that explicitly require them.
 
 Skills use a three-level loading system:
 1. **Metadata** (name + description) - Always in context (~100 words)

@@ -40,10 +40,8 @@ WAL 的写锁可能落在 **`-shm`**，不能只查主 DB inode，也不能把�
 
 ## Dream 终态空转的锁边界
 
-<memory category="core-rules">
 Dream 按 `local_date` 幂等；到每日调度时间后持续 poll，但当天 run 为 `completed` / `failed` 时已无须 claim。旧 `_claim_run` 在检查终态前就 `BEGIN IMMEDIATE`，因此没有业务写入的空转也会争抢 writer。
 只读终态预检负责跳过无工作的 poll；真正 claim 仍须在短写事务内复查 run 状态与全局租约。预检不能替代并发互斥，减少空转也不等于消除了其它持锁源。
-</memory>
 
 ## 只读诊断入口
 

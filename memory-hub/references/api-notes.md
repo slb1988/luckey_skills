@@ -56,11 +56,9 @@ schema `memory-search/2`，请求体固定带 `quality_mode=llm` + `session_view
 
 ### 查询级 Judge 的证据引用与适用范围
 
-<memory category="core-rules">
 - 审核后内容是检索输入的一部分，必须保留其来源与版本，不能只在审核界面展示修订结果。
 - 原文证据由模型选择片段编号、服务端校验来源并回填原文；不要求模型逐字重抄。模型重复转述与逐字来源校验叠加会误删真实证据，编号引用解决的是这一协议错配，不是放松来源校验。
 - 同一问题允许保留多条相关证据，并明确各自适用范围；纠正只在证据支持的范围内生效，不能凭空判定“已被替代”或覆盖其他场景。
-</memory>
 
 服务端检索分层图：Memory Hub 仓库 `docs/RETRIEVAL_LAYERS.mmd`。
 
@@ -221,13 +219,11 @@ Hub HTTP API（9287）没有任何「给两条 memory 建关系」的端点；�
 比对，产出 SUPERSEDES/CONFIRMS 等关系边（账本落 Hub SQLite，镜像到 Graphiti）。客户端想引导建边，
 只能在 `distilled_content` 里写**显式关系句式**（「X 取代了 Y」「X 依赖 Z 的配置」），无法直接指定；
 服务端演化 LLM 网关未配置时关系缺席，但不影响写入与检索。存量同义实体碎片的合并另走 graph edits
-（见 SKILL.md「同义实体碎片」memory 块），与本管线无关。
+（见 [图谱维护](graph-health.md) 的同义实体碎片说明），与本管线无关。
 
-<memory category="core-rules">
 关系时间契约跨越 Hub 账本与 Graphiti overlay：`POST /memory-relations` 的 `effective_at` 是 `datetime`，不是任意非空字符串。Hub 若放行 `2026-07` 这样的月份值，关系与 outbox 可入账，镜像却会被 DTO 以 HTTP 422 永久拒绝。
 日期兼容性须在权威关系/outbox 入账前统一校验；不兼容值应拒绝，不能无依据补成月初或吞成“未知时间”。
 这一复现证明接口契约缺口，不证明历史某条 422 的具体字段；历史归因仍须核对原 payload 或验证响应。
-</memory>
 
 ## 错误码表
 

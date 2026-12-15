@@ -20,7 +20,7 @@ argument-options: |
 | `git-tool update` / `git-tool sync` | 主库 pull + 所有 submodule 更新到远端最新 |
 | `git-tool update submodule` | 仅更新 submodule，跳过主库 pull（工作区有改动时使用） |
 | `git-tool commit` | 提交主库 + 所有有改动的 submodule，更新指针并推送 |
-| `git-tool commit <submodule名>` | 仅提交指定 submodule（已废弃，推荐用一键脚本） |
+| `git-tool commit <submodule名>` | 仅提交指定 submodule 的目标文件并更新主库指针，按 [commit-flow](references/commit-flow.md) 精确暂存 |
 
 > 详细执行流程：[commit-flow](references/commit-flow.md) · [update-flow](references/update-flow.md) · [conflict-resolution](references/conflict-resolution.md) · [troubleshooting](references/troubleshooting.md) · [env-protection](references/env-protection.md)
 
@@ -36,7 +36,7 @@ argument-options: |
 
 ## `git-tool commit <submodule名>`
 
-专用于提交 submodule 内部的改动，同时更新主库 submodule 指针。
+仅提交本次指定的文件（包括确认需要的新文件），再单独更新主仓指针。它与自动收集已跟踪修改的 `upcommit` 适用范围不同。
 
 关键判断点：
 - submodule 处于 detached HEAD 时先 `checkout main`，**不要立刻 pull**（网络问题会阻断流程）
@@ -210,10 +210,6 @@ bash ~/.pi/skills/git-tool/git-tool-upcommit.sh  # 单个 submodule（默认 ski
 
 - **凭证保护有两层**：读取 Guard 保护模型上下文，Git 索引/忽略规则保护入库；二者不能相互替代。提交前用 `python ~/.agent-hooks/env-read-guard/guard.py git-check --repo <目标库> --recursive` 只查元数据，有风险即停止；不要读取 `.env` 或反复改写被拦命令。脚本不会自动执行该检查，具体边界、未安装 Guard 时的处理及 scratch 文件检查见 [env-protection](references/env-protection.md)。
 
-<memory category="core-rules">
 - ObsidianVault 主仓库没有 master 分支（本地/远端均只有 main，GitHub 默认分支即 main；`.claude/skills` submodule 同样在 main 上）。用户说「在 master 分支操作」时一律指 main，不要找或新建 master。
-</memory>
 
-<memory category="core-rules">
 - git-tool 脚本跨平台运行（macOS BSD userland / Linux / QNAP），**禁止 GNU-only 的 coreutils 语法**。已踩坑：`realpath --relative-to` 是 GNU 扩展，macOS BSD realpath 不支持，曾导致 upcommit 在 pointer 步骤崩溃（2026-10 修复）。计算相对路径的统一写法：先尝试 `realpath --relative-to=... 2>/dev/null`，失败 fallback 到 `python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))'`（见 git-tool-upcommit.sh）。改脚本新增命令调用前，先确认该 flag 在 BSD/macOS 下存在。
-</memory>

@@ -44,18 +44,14 @@ Collect 不启动模型；本地“实际评审”入口是 Runner。Publish 不
 
 失败应在模型启动前 fail-closed。不要为了“先出报告”绕开 merge evidence；否则 Pi 可能评的是旧 shelf、未合并树或另一条链的 workspace。
 
-<memory category="troubleshooting">
 - MainDev + Wwise 混合 CL 的完整视图来自虚拟流 `//CyanCookOfficialDepot/MainDev_Wwise`：`share ...` 加 `import+ Main/WwiseProject/... //CyanCookOfficialDepot/WwiseProject_main/...`，Wwise 工程落在 workspace 的 `Main/WwiseProject/`。
 - 已确认的 Collect 故障根因（build 23434 / CL 133169）：评审 client `WinBuilder3_MainDev`（`E:\WinBuilder3_MainDev`）绑定裸 `MainDev`，缺少上述映射，5 个 Wwise 文件从未进入该 workspace 的 opened 状态。
 - `P4UnshelveStage` 可跳过视图外文件、记入 `skipped_out_of_view`，同时保留全量 `files` 并报告 `result=merged`；该成功状态不保证全 shelf 已 opened。MergeGate 对 `describe -S` 全量文件逐一要求 opened，会把这种范围差异升级成整链 exit 6。
 - 定版决策：stream 与 workspace 保持 MainDev，不做 MainDev_Wwise 迁移；其他 stream 文件不进 workspace 属预期，MergeGate 兼容此不一致——未 opened 行略过、manifest 保留条目（client_path=null）供模型看见完整 CL 范围、AiReviewDiff show 对其返回文件级 not_in_workspace；opened 文件的 action/type 一致性校验与证据绑定校验不变。修复在 DevOps pending CL 1796（MainDev CL 133315 已随工具链迁移作废）；提交并随 DevOps toolchain 同步进构建机前，线上仍是 exit 6 旧行为。
-</memory>
 
-<memory category="common-patterns">
 - 业务 stream 与 client spec 的 `Stream` 是不同口径。Flow 的 `env.p4_stream` 同时影响 `{agent}_{stream}` workspace 命名、merge evidence 与 Publish 的 stream 元数据；改成 `_Wwise` 不只是切换视图，还会改变评审链的业务身份。
 - client 创建入口在 DevOps `P4Util.setup_workspace` / `P4SyncWorkspace.py`，按传入 stream 名设置 `//CyanCookOfficialDepot/<stream_name>`；TeamCity VCS root 的 `streamName` 则为 `//CyanCookOfficialDepot/%P4Stream%`。
 - 现有 client 视图与后续创建规则必须配套考虑；只手工改某台 client，不能消除新 agent 继续生成裸流 client 的来源。
-</memory>
 
 正确 diff 口径是固定 baseline B 到 merged workspace：
 
@@ -228,12 +224,10 @@ callback 或 Publish 内部失败当前以 warning/exit 0 收口；所以 TC 绿
 
 ### 8.1 Collect 失败与 AS warning 归因
 
-<memory category="troubleshooting">
 Collect 失败不等于 AS warning 命中。已确认的误分类路径是 Publish 将任意 Collect 失败
 统一包装成“AS warning 门禁证据不可用”，并非 warning 匹配器命中了非 AS 文本。
 工具链自修改 FATAL 等非 AS 失败也会由此被误标；判因应回溯 Collect 原始错误，而不是依据页面标签。
 发布结果应区分通用 Collect 失败、AS warning 证据不可用与真实 AS warning 阻断；纠正分类不能放宽门禁。
-</memory>
 
 已核源码契约：Collect 独立记录当前 Task 身份绑定的原始错误；普通采集失败或不可用证据由 Publish 给 error/risk0，不读旧 Pi 结果、不等于 approve。认证后的真实 AS warning 仍锁存 reject/risk100，辅助 IO 错误不能撤销。旧 Collect 无失败侧录时指向原日志，不猜 warning。
 
