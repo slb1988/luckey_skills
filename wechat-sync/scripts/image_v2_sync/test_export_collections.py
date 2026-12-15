@@ -300,11 +300,9 @@ class Collections(unittest.TestCase):
         self.assertEqual(cli.run(["plan", *flags, "--id", str(tid)])["records"],1)
         self.assertRaises(Refused, cli.run, ["plan", *flags, "--id", "12"])
 
-    def test_scoped_manifests_and_single_range_media(self):
-        from http.client import HTTPConnection
-        from threading import Thread
+    def media_site(self):
         from collection_export import site
-        from collection_site import handler, ThreadingHTTPServer
+        from collection_site import handler
         gif = animation("GIF")
         image = animation("WEBP")
         sticker = md5(image)
@@ -332,7 +330,36 @@ class Collections(unittest.TestCase):
         release = site.build(self.root, self.backup, chosen, plan["plan_sha256"])
         folder = Path(release["path"])
         h = handler(folder, folder.stat().st_dev, release["manifest_sha256"])
-        http = ThreadingHTTPServer(("127.0.0.1",0),h)
+        return folder, h, gif
+
+    def test_reader_queues_one_sticker_page_before_accept(self):
+        from contextlib import ExitStack
+        from http.client import HTTPConnection
+        from threading import Thread
+        from collection_site import CollectionHTTPServer
+        _, endpoint, gif = self.media_site()
+        with CollectionHTTPServer(("127.0.0.1", 0), endpoint) as http, ExitStack() as stack:
+            clients = []
+            for _ in range(48):
+                client = stack.enter_context(closing(HTTPConnection("127.0.0.1", http.server_port, timeout=5)))
+                client.request("GET", "/assets/" + sha(gif) + ".gif")
+                clients.append(client)
+            thread = Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for client in clients:
+                    response = client.getresponse()
+                    self.assertEqual((response.status, response.read()), (200, gif))
+            finally:
+                http.shutdown()
+                thread.join()
+
+    def test_scoped_manifests_and_single_range_media(self):
+        from http.client import HTTPConnection
+        from threading import Thread
+        from collection_site import CollectionHTTPServer
+        folder, h, gif = self.media_site()
+        http = CollectionHTTPServer(("127.0.0.1", 0), h)
         thread = Thread(target=http.serve_forever,daemon=True)
         thread.start()
         def request(value=None, method="GET"):
@@ -360,7 +387,7 @@ class Collections(unittest.TestCase):
 
     def test_combined_reader_scope_and_http_boundaries(self):
         from collection_export import site
-        from collection_site import handler, ThreadingHTTPServer
+        from collection_site import handler, CollectionHTTPServer
         from http.client import HTTPConnection
         from threading import Thread
         self.seed("favorites", FAVORITES, [(1,1,0,100,"a </script><img src=x>"), (2,1,0,300,"PRIVATE")])
@@ -387,7 +414,7 @@ class Collections(unittest.TestCase):
         self.assertEqual(done["records"], dict(favorites=1,stickers=1,moments=1))
         folder = Path(done["path"])
         endpoint = handler(folder, folder.stat().st_dev, done["manifest_sha256"])
-        server = ThreadingHTTPServer(("127.0.0.1", 0), endpoint)
+        server = CollectionHTTPServer(("127.0.0.1", 0), endpoint)
         th = Thread(target=server.serve_forever, daemon=True)
         th.start()
         def get(path, headers=None, method="GET"):

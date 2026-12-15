@@ -19,6 +19,12 @@ MIME = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-
         "gif": "image/gif", "webp": "image/webp", "mp4": "video/mp4"}
 
 
+class CollectionHTTPServer(ThreadingHTTPServer):
+    # A page requests up to 48 stickers at once. A backlog of 5 drops connections
+    # while the previous page's image requests are still draining on macOS.
+    request_queue_size = 128
+
+
 def byte_range(value, size):
     match = re.fullmatch(r"bytes=([0-9]{0,19})-([0-9]{0,19})", value)
     if not match or not any(match.groups()):
@@ -154,7 +160,7 @@ def run():
     if args.action == "verify":
         return verify(folder, device, args.expect)
     local = handler(folder, device, args.expect)
-    with ThreadingHTTPServer(("127.0.0.1", PORT), local) as server:
+    with CollectionHTTPServer(("127.0.0.1", PORT), local) as server:
         print("Collection reader: http://127.0.0.1:%d/" % server.server_port, flush=True)
         server.serve_forever()
 
