@@ -13,7 +13,12 @@ from published_export.common import regular, require, strict
 def media_index(backup, scope, entries):
     if not scope.media_sha256:
         return {}
-    with regular(backup / "export-media.json", backup.stat().st_dev, private=True) as f:
+    require(HASH.fullmatch(scope.media_sha256), "清单摘要格式无效")
+    # Different scopes in one site must not overwrite one another's approvals.
+    path = backup / ("export-media-" + scope.media_sha256 + ".json")
+    if not os.path.lexists(path):
+        path = backup / "export-media.json"
+    with regular(path, backup.stat().st_dev, private=True) as f:
         raw = f.read(4 * 1024**2 + 1)
     require(len(raw) <= 4 * 1024**2 and hashlib.sha256(raw).hexdigest() == scope.media_sha256, "清单摘要不匹配")
     data = strict(raw)

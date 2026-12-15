@@ -1,6 +1,7 @@
 'use strict';
 // Check the actual local page, without requesting any chat or logging row content.
 const fs = require('node:fs');
+const {createHash} = require('node:crypto');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {spawn,execFileSync} = require('node:child_process');
@@ -14,10 +15,27 @@ const pin=process.argv[3];
 if(!/^[a-f0-9]{64}$/.test(pin)) throw Error('expected a trusted manifest digest');
 const checked=JSON.parse(execFileSync('/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3',
   ['-IB',path.join(__dirname,'collection_site.py'),'verify','--job',job,'--expect',pin],{encoding:'utf8'}));
+const js=fs.readFileSync(path.join(folder,'entries.js'),'utf8');
+const expected=JSON.parse(js.slice('window.collectionSnapshot='.length,-2));
+const files=expected.flatMap(g=>g.rows.flatMap(r=>r.media?.files||[]));
+const attachments=files.filter(f=>!f.displayable);
 const file = pathToFileURL(path.join(folder,'index.html')).href;
 const local = 'http://127.0.0.1:8877/';
 const archive = 'http://127.0.0.1:8876/';
 const profile = fs.mkdtempSync(path.join(tmp,'library-browser-'));
+const downloads=fs.mkdtempSync(path.join(profile,'attachments-'));
+function downloadDigest(name) {
+  const file=path.join(downloads,name);
+  const fd=fs.openSync(file,fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const st=fs.fstatSync(fd);
+    ensure(st.isFile() && st.nlink===1 && st.size<=512*1024**2,'invalid download');
+    const hash=createHash('sha256'), buf=Buffer.alloc(256*1024);
+    let read;
+    while((read=fs.readSync(fd,buf,0,buf.length,null))) hash.update(buf.subarray(0,read));
+    return hash.digest('hex');
+  } finally {fs.closeSync(fd);}
+}
 const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',[
   '--headless','--remote-debugging-pipe','--disable-background-networking','--disable-component-update',
   '--disable-sync','--disable-extensions','--no-first-run','--no-default-browser-check','--no-proxy-server',
@@ -82,7 +100,7 @@ async function attach(targetId) {
   await call('Network.enable');
   return {call,evaluate,wait};
 }
-const audit = function() {
+const audit = async function() {
   const section = location.hash.slice(1);
   const groups = window.collectionSnapshot;
   const ref = new Map();
@@ -91,7 +109,33 @@ const audit = function() {
   }
   const seen=new Set();
   const $=id=>document.getElementById(id);
-  let mismatched=0,pages=0,missing=0,media=0,labelled=0;
+  let mismatched=0,pages=0,missing=0,media=0,labelled=0,decoded=0,played=0,downloadLinks=0;
+  async function preview(el,asset) {
+    const source=el.getAttribute('src') || el.getAttribute('href');
+    if(source!==asset.path)return false;
+    if (!asset.displayable) {
+      if (!el.matches('a[download]'))return false;
+      if (location.protocol==='http:')el.click();
+      downloadLinks++;
+      return true;
+    }
+    if (el.tagName==='IMG') {
+      el.loading='eager';
+      await el.decode();
+      if (!el.naturalWidth || !el.naturalHeight)return false;
+      decoded++;
+      return true;
+    }
+    if (el.tagName!=='VIDEO')return false;
+    el.muted=true;
+    try {
+      await el.play();
+      for(let n=0;n<80&&!el.currentTime;n++)await new Promise(resolve=>setTimeout(resolve,35));
+      if(!(el.currentTime>0 && el.videoWidth>0 && el.videoHeight>0 && el.duration>0))return false;
+      played++;
+      return true;
+    } finally { el.pause(); }
+  }
   const aligned=()=>document.body.scrollWidth<=window.innerWidth+2;
   const inside=el=>!!el && el.getBoundingClientRect().width>0 && el.getBoundingClientRect().height>0;
   do {
@@ -114,7 +158,13 @@ const audit = function() {
         if (title.length>160 ? body!==row.text : heading.textContent!==title || body!==rest.join('\n')) mismatched++;
         if (row.time && card.dataset.day!==row.time.slice(0,10)) mismatched++;
       }
-      media+=card.querySelectorAll('video,img').length;
+      const nodes=card.querySelectorAll('.gallery img,.gallery video,.gallery a[download]');
+      const assets=row.media?.files||[];
+      if(nodes.length!==assets.length)mismatched++;
+      for(let i=0;i<assets.length;i++) {
+        if(!nodes[i] || !await preview(nodes[i],assets[i]))mismatched++;
+        media++;
+      }
     }
     if($('next').disabled)break;
     $('next').click();
@@ -138,13 +188,21 @@ const audit = function() {
     facetTotal+=Number($('result').dataset.count);
   }
   $('clear').click();
+  const linked=Array.from(ref.values()).filter(r=>r.media?.files.length).length;
+  if (linked) {
+    $('attachment').value='media';
+    $('attachment').dispatchEvent(new Event('change'));
+    if(Number($('result').dataset.count)!==linked || !document.querySelector('.gallery'))mismatched++;
+    $('clear').click();
+  }
   const first=document.querySelector('.toggle');
   let expanded=null;
   if(first) {first.click();expanded=first.getAttribute('aria-expanded')==='true';}
-  return {section,expected:ref.size,seen:seen.size,pages,missing,mismatched,media,labelled,
+  return {section,expected:ref.size,seen:seen.size,pages,missing,mismatched,media,labelled,decoded,played,downloadLinks,linked,
     search:!ref.size||!!(needle&&hits),resettable,facets:facets.length,facetTotal,wideFits,expanded};
 };
 async function run() {
+  await send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
   const main=await attach((await send('Target.createTarget',{url:'about:blank'})).targetId);
   await main.call('Fetch.enable',{patterns:[{urlPattern:archive+'api/*'},{urlPattern:archive+'media/*'}]});
   await main.call('Page.navigate',{url:archive});
@@ -165,6 +223,11 @@ async function run() {
     const reader=await attach(target.targetId);
     await reader.wait('document.body?.dataset.view==="'+id+'" && document.getElementById("result")?.dataset.count!==undefined','reader '+id);
     const result=await reader.evaluate('('+audit.toString()+')()');
+    if(result.linked) {
+      await reader.evaluate("location.hash='#"+id+"/media'");
+      await reader.wait('document.getElementById("attachment").value==="media" && Number(document.getElementById("result").dataset.count)==='+result.linked,'linked media deep link');
+      result.directLink=true;
+    }
     await reader.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
     await sleep(200);
     result.mobileFits=await reader.evaluate('document.documentElement.scrollWidth<=innerWidth+2');
@@ -177,12 +240,27 @@ async function run() {
   for(const r of results) {
     await offline.wait('document.body?.dataset.view==="'+r.section+'"','offline '+r.section);
     r.offline=await offline.evaluate('Number(document.querySelector("#result").dataset.count)');
+    if (r.media) {
+      const localResult=await offline.evaluate('('+audit.toString()+')()');
+      r.offlineMedia=localResult.media;
+      ensure(!localResult.mismatched && localResult.media===r.media && localResult.played===r.played &&
+        localResult.decoded===r.decoded && localResult.downloadLinks===r.downloadLinks,'offline media check');
+    }
     const next=sections[sections.indexOf(r.section)+1];
     if(next)await offline.evaluate('document.getElementById("'+next+'").click()');
   }
-  const ok = !external && results.every(r=>checked.records[r.section]===r.expected&&!r.missing&&!r.mismatched&&r.seen===r.expected&&r.facetTotal===r.expected&&
+  const wanted=new Set(attachments.map(f=>f.sha256));
+  for(let i=0;i<100 && wanted.size;i++) {
+    for(const entry of fs.readdirSync(downloads)) {
+      if(!entry.endsWith('.crdownload') && !entry.startsWith('.')) wanted.delete(downloadDigest(entry));
+    }
+    if(wanted.size)await sleep(50);
+  }
+  ensure(!wanted.size,'attachment download bytes');
+  const ok = !external && results.reduce((n,r)=>n+r.media,0)===files.length &&
+    results.every(r=>checked.records[r.section]===r.expected&&!r.missing&&!r.mismatched&&r.seen===r.expected&&r.facetTotal===r.expected&&
     r.offline===r.expected&&r.resettable&&r.search&&r.wideFits&&r.mobileFits&&r.expanded!==false);
-  console.log(JSON.stringify({ok,results,external,chatRequestsIntercepted:blocked}));
+  console.log(JSON.stringify({ok,results,external,downloadChecks:attachments.length,chatRequestsIntercepted:blocked}));
   if(!ok)process.exitCode=1;
 }
 const timer=setTimeout(()=>chrome.kill('SIGTERM'),90000);

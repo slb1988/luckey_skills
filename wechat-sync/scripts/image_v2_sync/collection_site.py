@@ -19,6 +19,19 @@ MIME = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-
         "gif": "image/gif", "webp": "image/webp", "mp4": "video/mp4"}
 
 
+def byte_range(value, size):
+    match = re.fullmatch(r"bytes=([0-9]{0,19})-([0-9]{0,19})", value)
+    if not match or not any(match.groups()):
+        return None
+    start, end = match.groups()
+    if not start:
+        first, last = max(0, size - int(end)), size - 1
+    else:
+        first = int(start)
+        last = min(int(end), size - 1) if end else size - 1
+    return (first, last) if first <= last < size else None
+
+
 def handler(folder, device, pin):
     verify(folder, device, pin)
     with regular(folder / "manifest.json", device, private=True) as f:
@@ -57,8 +70,26 @@ def handler(folder, device, pin):
                 with regular(folder / name, device, private=True) as f:
                     if os.fstat(f.fileno()).st_size != info["size"] or hashlib.file_digest(f, "sha256").hexdigest() != info["sha256"]:
                         return self.send_error(409)
-                    f.seek(0)
-                    self.send_response(200)
+                    asset = name.startswith("assets/")
+                    ranges = self.headers.get_all("Range", []) if asset else []
+                    first, last = 0, info["size"] - 1
+                    if ranges:
+                        interval = byte_range(ranges[0], info["size"]) if len(ranges) == 1 else None
+                        if interval is None:
+                            self.send_response(416)
+                            self.send_header("Content-Range", 'bytes */%d' % info["size"])
+                            self.send_header("Content-Length", "0")
+                            self.send_header("Cache-Control", "no-store")
+                            self.end_headers()
+                            return
+                        first, last = interval
+                    remaining = last - first + 1
+                    f.seek(first)
+                    self.send_response(206 if ranges else 200)
+                    if asset:
+                        self.send_header("Accept-Ranges", "bytes")
+                    if ranges:
+                        self.send_header("Content-Range", 'bytes %d-%d/%d' % (first, last, info["size"]))
                     self.send_header("Content-Type", mime)
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Referrer-Policy", "no-referrer")
@@ -69,11 +100,16 @@ def handler(folder, device, pin):
                                      "base-uri 'none'; form-action 'none'; connect-src 'none'")
                     if mime == "application/octet-stream":
                         self.send_header("Content-Disposition", "attachment")
-                    self.send_header("Content-Length", str(info["size"]))
+                    self.send_header("Content-Length", str(remaining))
                     self.end_headers()
                     if self.command == "GET":
-                        while block := f.read(256 * 1024):
+                        while remaining:
+                            block = f.read(min(remaining, 256 * 1024))
+                            if not block:
+                                self.close_connection = True
+                                return
                             self.wfile.write(block)
+                            remaining -= len(block)
             except (BrokenPipeError, ConnectionResetError):
                 return
             except (OSError, Refused):

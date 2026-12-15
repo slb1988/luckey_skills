@@ -300,6 +300,64 @@ class Collections(unittest.TestCase):
         self.assertEqual(cli.run(["plan", *flags, "--id", str(tid)])["records"],1)
         self.assertRaises(Refused, cli.run, ["plan", *flags, "--id", "12"])
 
+    def test_scoped_manifests_and_single_range_media(self):
+        from http.client import HTTPConnection
+        from threading import Thread
+        from collection_export import site
+        from collection_site import handler, ThreadingHTTPServer
+        gif = animation("GIF")
+        image = animation("WEBP")
+        sticker = md5(image)
+        xml = '<favitem><datalist><dataitem datatype="2"><fullmd5>%s</fullmd5></dataitem></datalist></favitem>' % md5(gif)
+        self.seed("favorites", FAVORITES, [(1,2,0,100,xml)])
+        self.seed("moments", SNS, [(1,OWNER,post(1), "")])
+        self.seed("stickers", "CREATE TABLE kFavEmoticonOrderTable(md5 TEXT);"
+                  "INSERT INTO kFavEmoticonOrderTable VALUES('" + sticker + "')")
+        chosen = []
+        for kind, group, ident, data in [("favorites", "", "1", gif), ("stickers", "favorites", sticker, image),
+                                         ("moments", "", "1", None)]:
+            pin = ""
+            if data:
+                resource = "resources/" + sha(data)
+                (self.backup / resource).write_bytes(data)
+                item = dict(id=ident, slot=1, path=resource, size=len(data), sha256=sha(data))
+                encoded = encode(dict(version=1, owner=OWNER, kind=kind, group=group, items=[item])).encode()
+                pin = sha(encoded)
+                (self.backup / ("export-media-" + pin + ".json")).write_bytes(encoded)
+            scope = source.Scope(kind, group, OWNER, ids=() if group else (ident,), media_sha256=pin)
+            with source.open_source(self.root, self.backup, scope) as (_,_,sig):
+                chosen.append((scope, sig))
+        plan,_,_,_ = site.prepare(self.root, self.backup, chosen)
+        self.assertEqual(plan["assets"],2)
+        release = site.build(self.root, self.backup, chosen, plan["plan_sha256"])
+        folder = Path(release["path"])
+        h = handler(folder, folder.stat().st_dev, release["manifest_sha256"])
+        http = ThreadingHTTPServer(("127.0.0.1",0),h)
+        thread = Thread(target=http.serve_forever,daemon=True)
+        thread.start()
+        def request(value=None, method="GET"):
+            with closing(HTTPConnection("127.0.0.1", http.server_port,timeout=5)) as c:
+                headers = {"Range":value} if value is not None else {}
+                c.request(method, "/assets/" + sha(gif) + ".gif", headers=headers)
+                r = c.getresponse()
+                return r.status,r.read(),r.headers
+        try:
+            self.assertEqual(request()[:2],(200,gif))
+            self.assertEqual(request("bytes=0-2")[:2],(206,gif[:3]))
+            self.assertEqual(request("bytes=4-")[:2],(206,gif[4:]))
+            self.assertEqual(request("bytes=-7")[:2],(206,gif[-7:]))
+            code,body,headers = request("bytes=2-5","HEAD")
+            self.assertEqual((code,body,headers["Content-Length"],headers["Content-Range"]),
+                             (206,b"", "4","bytes 2-5/%d" % len(gif)))
+            for invalid in ("bytes=-0", "bytes=99-2", "bytes=0-3,5-9", "bytes=999999999-","bytes=-","bytes="+"9"*200+"-"):
+                self.assertEqual(request(invalid)[:2],(416,b""))
+            (folder / "assets" / (sha(gif)+".gif")).write_bytes(b"X"*len(gif))
+            self.assertEqual(request("bytes=0-1")[0],409)
+        finally:
+            http.shutdown()
+            http.server_close()
+            thread.join()
+
     def test_combined_reader_scope_and_http_boundaries(self):
         from collection_export import site
         from collection_site import handler, ThreadingHTTPServer

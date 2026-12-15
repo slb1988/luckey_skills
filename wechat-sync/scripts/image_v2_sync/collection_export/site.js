@@ -116,9 +116,18 @@
     }
     if (row.warnings.length) node(box,'small',row.warnings.map(w=>warnings[w] || '部分字段未能展示').join(' · '),'warning');
   }
+  const mediaFilters = {
+    media: ['已附原件', r=>r.media?.files.length],
+    images: ['可看图片', r=>r.media?.files.some(f=>f.displayable && ['gif','jpeg','webp','png'].includes(f.format))],
+    videos: ['可播放视频', r=>r.media?.files.some(f=>f.displayable && f.format==='iso_bmff')],
+    downloads: ['可下载附件', r=>r.media?.files.some(f=>!f.displayable)],
+    missing: ['缺少原件', r=>r.media?.slots.some(s=>s.status==='skipped' || s.status==='unlinked')],
+  };
   function render(page) {
     const q=$('q').value.trim().toLowerCase(), year=$('year').value;
-    const visible=all.filter(r=>(!facet || r.facet===facet) && (!year || r.time.startsWith(year)) && (!q || r.match.includes(q)));
+    const accepts=mediaFilters[$('attachment').value]?.[1];
+    const visible=all.filter(r=>(!facet || r.facet===facet) && (!year || r.time.startsWith(year)) &&
+      (!q || r.match.includes(q)) && (!accepts || accepts(r)));
     for (const b of $('facets').children) b.setAttribute('aria-pressed',String(b.value===facet));
     const pages=Math.ceil(visible.length/limit);
     current=Math.max(0,Math.min(page,pages-1));
@@ -137,10 +146,10 @@
     $('items').replaceChildren(fragment);
   }
   function reset(){
-    facet='';$('q').value='';$('year').value='';render(0);
+    facet='';$('q').value='';$('year').value='';$('attachment').value='';render(0);
   }
   function route(){
-    const requested=location.hash.slice(1);
+    const [requested,mediaFilter]=location.hash.slice(1).split('/');
     section=Object.hasOwn(names,requested)?requested:'favorites';
     document.body.dataset.view=section;
     document.title=names[section]+' · 微信资料';
@@ -155,16 +164,29 @@
     const years=[...new Set(all.map(r=>r.time.slice(0,4)).filter(Boolean))].sort().reverse();
     $('year').replaceChildren(new Option('全部年份',''), ...years.map(y=>new Option(y+' 年',y)));
     $('year').hidden=years.length<2;
-    const missing=all.filter(r=>r.media?.slots.some(s=>['skipped','unlinked'].includes(s.status))).length;
-    const linked=all.filter(r=>r.media?.files.length).length;
-    if(section==='favorites') $('intro').textContent='按收藏更新时间排列 · 链接保留可读摘要，不加载外部网页。' + (missing?'有 '+missing+' 条未附全部原件。':'');
+    const missing=all.filter(mediaFilters.missing[1]).length;
+    const linked=all.filter(mediaFilters.media[1]).length;
+    $('attachment').replaceChildren(new Option('全部记录',''));
+    for(const [value,[label,filter]] of Object.entries(mediaFilters)) {
+      const count=all.filter(filter).length;
+      if(count) $('attachment').add(new Option(label+' · '+count,value));
+    }
+    $('attachment').hidden=$('attachment').options.length<2;
+    if(section==='favorites') $('intro').textContent='按收藏更新时间排列 · 不加载外部网页。' +
+      (linked?linked+' 条附有本地原件。':'') + (missing?missing+' 条仍有未附原件。':'');
     if(section==='stickers') $('intro').textContent='按原顺序展示 · '+linked+' 项附有原图。无图时显示说明或编号和内容标识，不代表原图已恢复。';
     if(section==='moments') $('intro').textContent='仅本人发布、时间和身份已核对的本机缓存，不代表全部历史。' + (missing?'未附原图的记录只展示已知信息。':'');
     const omitted=groups.filter(g=>g.kind===section).reduce((n,g)=>n+g.omitted,0);
     if(omitted) $('intro').textContent+=' 另有 '+omitted+' 条未通过核对。';
-    facets();reset();window.scrollTo(0,0);
+    facets();reset();
+    if (Object.hasOwn(mediaFilters,mediaFilter)) {
+      $('attachment').value=mediaFilter;
+      if ($('attachment').value) render(0);
+      else $('attachment').value='';
+    }
+    window.scrollTo(0,0);
   }
-  $('q').oninput=$('year').onchange=()=>render(0);
+  $('q').oninput=$('year').onchange=$('attachment').onchange=()=>render(0);
   $('clear').onclick=reset;
   $('previous').onclick=()=>{render(current-1);window.scrollTo(0,0);};
   $('next').onclick=$('more').onclick=()=>{render(current+1);window.scrollTo(0,0);};
