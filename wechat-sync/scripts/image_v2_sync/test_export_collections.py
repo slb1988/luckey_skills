@@ -179,6 +179,26 @@ class Collections(unittest.TestCase):
         self.assertIn("https://example.test/story", rows[2]["text"])
         self.assertEqual(cli.run(["plan", *flags, "--type", "18", "--query", "保留"])["records"], 1)
 
+    def test_projection_readable_without_private_transport_attributes(self):
+        self.seed("favorites", FAVORITES, [
+            (1,1,0,100,"<favitem><desc>前&#1;后</desc></favitem>"),
+            (2,5,0,110,'<favitem><source><link>https://example.test/post?PRIVATE</link></source>'
+                       '<datalist><dataitem datatype="0"/></datalist></favitem>'),
+            (3,10,0,120,'<favitem><productitem><producttitle>商品甲</producttitle></productitem></favitem>'),
+            (4,24,0,130,'<favitem><liteappitem><title>示例</title><des>说明</des><query>PRIVATE</query></liteappitem></favitem>'),
+            (5,16,0,140,'<favitem><datalist><dataitem datatype="15"><fullsize>4096</fullsize>'
+                        '<datafmt>.mp4</datafmt></dataitem></datalist></favitem>'),
+            (6,20,0,150,'<favitem><finderFeed><nickname>作者</nickname><desc>视频摘要</desc></finderFeed></favitem>')])
+        _, rows, _ = self.build(self.args("favorites") + RANGE)
+        self.assertEqual(rows[0]["text"], "前�后")
+        self.assertIn("invalid_xml_character_replaced", rows[0]["warnings"])
+        self.assertEqual(rows[1]["text"], "https://example.test/post")
+        self.assertEqual(rows[2]["text"], "商品甲")
+        self.assertEqual(rows[3]["text"], "示例\n说明")
+        self.assertEqual(rows[4]["kind"], "视频")
+        self.assertIn("4,096",rows[4]["text"])
+        self.assertEqual(rows[5]["text"], "作者\n视频摘要")
+
     def test_nested_enums_and_xml_budget(self):
         nested = '<recordinfo><datalist><dataitem datatype="4"><datadesc>声音</datadesc></dataitem></datalist></recordinfo>'
         xml = '<favitem><datalist><dataitem datatype="17"><recorditem>' + escape(nested) + '</recorditem></dataitem></datalist></favitem>'
@@ -279,6 +299,71 @@ class Collections(unittest.TestCase):
         self.assertEqual([r["source_id"] for r in rows], [str(tid)])
         self.assertEqual(cli.run(["plan", *flags, "--id", str(tid)])["records"],1)
         self.assertRaises(Refused, cli.run, ["plan", *flags, "--id", "12"])
+
+    def test_combined_reader_scope_and_http_boundaries(self):
+        from collection_export import site
+        from collection_site import handler, ThreadingHTTPServer
+        from http.client import HTTPConnection
+        from threading import Thread
+        self.seed("favorites", FAVORITES, [(1,1,0,100,"a </script><img src=x>"), (2,1,0,300,"PRIVATE")])
+        self.seed("moments", SNS, [(1,OWNER,post(1, message="", media='<media><size width="250.0" height="140"/></media>'),""),
+                                    (2,"others",post(2,"others",message="PRIVATE"),"")])
+        self.seed("stickers", """
+            CREATE TABLE kFavEmoticonOrderTable(md5 TEXT);
+            CREATE TABLE kNonStoreEmoticonTable(md5 TEXT,caption TEXT,product_id TEXT);
+            CREATE TABLE kStoreEmoticonCaptionsTable(package_id_ TEXT,md5_ TEXT,language_ TEXT,caption_ TEXT);
+            INSERT INTO kFavEmoticonOrderTable VALUES('%s');
+            INSERT INTO kNonStoreEmoticonTable VALUES('%s',NULL,'good');
+            INSERT INTO kStoreEmoticonCaptionsTable VALUES('other','%s','zh_CN','PRIVATE'),('good','%s','zh_CN','匹配');
+        """ % tuple(["1"*32]*4))
+        chosen = []
+        for scope in [source.Scope("favorites", owner=OWNER, since=100, until=200),
+                      source.Scope("stickers", "favorites", OWNER),
+                      source.Scope("moments",owner=OWNER,ids=("1",))]:
+            with source.open_source(self.root, self.backup, scope) as (_,_,sig):
+                chosen.append((scope,sig))
+        self.assertRaises(Refused, site.prepare, self.root, self.backup, chosen + [chosen[0]])
+        preview, _, _, _ = site.prepare(self.root, self.backup, chosen)
+        self.assertRaises(Refused, site.build, self.root, self.backup, chosen, "0"*64)
+        done = site.build(self.root, self.backup, chosen, preview["plan_sha256"])
+        self.assertEqual(done["records"], dict(favorites=1,stickers=1,moments=1))
+        folder = Path(done["path"])
+        endpoint = handler(folder, folder.stat().st_dev, done["manifest_sha256"])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), endpoint)
+        th = Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        def get(path, headers=None, method="GET"):
+            c = HTTPConnection("127.0.0.1",server.server_port,timeout=5)
+            try:
+                c.request(method,path,headers=headers or {})
+                r=c.getresponse()
+                return r.status, r.read(), r.headers
+            finally:
+                c.close()
+        try:
+            status, body, headers = get("/entries.js")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertNotIn(b"PRIVATE", body)
+            self.assertNotIn(b"</script>", body)
+            self.assertNotIn(b"source_id", body)
+            self.assertIn("匹配",body.decode())
+            self.assertIn("250 × 140",body.decode())
+            self.assertEqual(get("/", {"Sec-Fetch-Site":"same-site","Sec-Fetch-Mode":"navigate",
+                                       "Sec-Fetch-Dest":"document"})[0],200)
+            for path in ("/../entries.js", "/manifest.json", "/resource-report.jsonl", "/?test", "/favorite.db"):
+                self.assertEqual(get(path)[0],404)
+            for headers in ({"Origin":"https://example.test"}, {"Host":"external.test"},
+                            {"Sec-Fetch-Site":"same-site"}, {"Sec-Fetch-Site":"cross-site"}):
+                self.assertEqual(get("/entries.js", headers)[0],403)
+            self.assertEqual(get("/",method="POST")[0],501)
+            (folder/"entries.js").write_bytes(b"corrupt")
+            self.assertEqual(get("/entries.js")[0],409)
+            self.assertRaises(Refused,site.verify,folder,folder.stat().st_dev,done["manifest_sha256"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            th.join()
 
     def test_snapshot_and_options_drift_rejected(self):
         path = self.seed("favorites", FAVORITES, [(1,1,0,100,"A")])

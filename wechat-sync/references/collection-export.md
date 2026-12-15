@@ -1,6 +1,6 @@
 # 从指定备份导出收藏、表情和本人朋友圈
 
-这是独立的本机只读工具。只接受用户逐次指定的、已可读取且停写的本人 SQLite 备份，不连接微信，不解密、不扫账号或缓存、不联网、不改变正式库、8876 或同步流程。聊天记录用[正式库限定导出](published-export.md)。本入口只在合成结构上验证过，不能据此推断本机存在这些备份，也不能把本地朋友圈缓存当完整历史。
+这是独立的本机只读工具。只接受用户逐次指定的、已可读取且停写的本人 SQLite 备份，不连接微信，不解密、不扫账号或缓存、不联网、不改变正式库、8876 或同步流程。聊天记录用[正式库限定导出](published-export.md)。已核对本机指定副本的实际结构；每份新备份仍需独立检查，不能把本地朋友圈缓存当完整历史。
 
 ## 先确认来源和范围
 
@@ -45,6 +45,36 @@ set -- "$@" --schema '<schema_sha256>' --owner '<本人UID>' --since 2026-01-01 
 - 将审核过的清单 SHA-256 用 `--media-sha256 <摘要>` 同时传给 `plan` 和 `export`，不要只给后者。拒绝范围外条目、重复槽位、链接、跨卷、无内容摘要或不匹配的文件。每项核对源声明的 MD5、清单字节数与 SHA-256，单文件最多 512 MiB；文件按 SHA 去重。没有内容摘要的项只列缺口，不能用文件名、URL 哈希或缩略图代替原件。
 - 图片使用固定运行时现有 Pillow，逐帧验证 GIF/WebP 等并保留原字节。MP4 用已安装的本地 ffprobe 核验视频轨，H.264 兼容版可在页内播放；其余仅下载，不转码。普通附件、音频仅保存原件，未验证语音播放。已证明的 UTF-8 笔记 HTML 仅提取正文（单份 1 MiB 内），不把原 HTML、脚本和外部图片写入包。未提供原始资源的记录不代表已恢复。
 - 结构和媒体检查均不需要提供密码或密钥，不自动安装依赖。不要根据本说明自行批量寻找媒体或导出全账号备份。
+
+## 本机汇总资料页
+
+资料页与聊天页分离。只在这台 Mac 从 `http://127.0.0.1:8876/` 的侧栏进入，或访问 `http://127.0.0.1:8877/`（`#favorites`、`#stickers`、`#moments`）。离线可直接双击对应 `exports/<job>/index.html`，须保留同目录资源。聊天页的局域网入口不提供资料文件。不要把 `entries.js`、选区文件、数据库或媒体放入前端 dist、版本库或日志。
+
+汇总工具只处理明确指定的同一备份。先按上文逐组 inspect；每组的 `schema_sha256` 与分类、专辑 ID 有关。选区存放于本次 Data 正式根 `validation/<本次任务>/collection-request.json`，目录 0700、文件 0600。示意如下，每个分类需一份实际确认的选区；不能将历史选区当作新的授权。
+
+```json
+{"backup":"/Volumes/Data/<独立备份>","selections":[
+  {"scope":{"kind":"favorites","owner":"<本人UID>","since":100,"until":200},"schema_sha256":"<收藏结构摘要>"},
+  {"scope":{"kind":"stickers","owner":"<本人UID>","group":"favorites"},"schema_sha256":"<收藏表情结构摘要>"},
+  {"scope":{"kind":"moments","owner":"<本人UID>","ids":["<动态ID>"]},"schema_sha256":"<朋友圈结构摘要>"}
+]}
+```
+
+`since`、`until` 是 Unix 秒。表情分类可增加自定义、逐个已选专辑，零成员分类仍保留分类名。仅授权范围内的附件可按上文传 `media_sha256`。未附图片的表情展示名称、序号及短标识，不把占位卡片计作恢复。分词器不可用时仍可直接搜索投影出来的可读文本，搜索不依赖收藏全文索引。
+
+在技能目录用同一固定 Python 运行：
+
+```sh
+SITE=scripts/image_v2_sync/collection_site.py
+"$PY" -IB "$SITE" plan --request "$REQUEST"
+"$PY" -IB "$SITE" build --request "$REQUEST" --expect "$PLAN_SHA"
+"$PY" -IB "$SITE" verify --job "$JOB" --expect "$MANIFEST_SHA"
+"$PY" -IB "$SITE" serve --job "$JOB" --expect "$MANIFEST_SHA"
+```
+
+`serve` 仅监听本机回环地址，前台运行，Ctrl-C 停止，不安装自启。先确认端口未被占用。可手动用 `serve-current` 启动已验收的资料包：它只接受私有 `runtime/collection-site.json` 中的 `job`、`manifest_sha256` 两个字段，先核验文件再启动，不会选取最新目录或自动更新。切换包时保留原包和指针备份，独立验收后再更换。聊天页的启动/重启授权不因此改变。
+
+真实浏览器验收：`node scripts/image_v2_sync/check_collection_site.cjs "$JOB" "$MANIFEST_SHA"`，要求现有两个服务都在运行。使用临时 Chrome 配置，拦截聊天 API 和聊天媒体请求，仅核对三个导航入口、资料列表全部分页、筛选、搜索、窄屏和离线打开。输出计数不输出正文，须另核对选区与副本；有图片时还需验证对应原件可用。
 
 ## 离线测试
 

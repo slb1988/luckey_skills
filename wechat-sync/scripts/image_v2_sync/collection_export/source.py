@@ -64,7 +64,8 @@ def required_tables(kind, group):
         return {"SnsTimeLine": ("tid", "user_name", "content")}, {}
     require(kind == "stickers", "未知类别")
     if group in STICKER_ORDER:
-        return {STICKER_ORDER[group]: ("md5",)}, {STICKERS: ("md5", "caption")}
+        return {STICKER_ORDER[group]: ("md5",)}, {
+            STICKERS: ("md5", "caption"), CAPTIONS: ("package_id", "md5", "language", "caption")}
     require(re.fullmatch(r"package:[A-Za-z0-9_.-]{1,128}", group), "请指定表情分类")
     return ({PACKAGES: ("package_id", "package_name", "remove_time"),
              MEMBERS: ("package_id", "md5", "sort_order")},
@@ -83,7 +84,7 @@ def structure(db, kind, group):
         for _, name, _, _, _, _, hidden in db.execute("SELECT * FROM pragma_table_xinfo(?)", (table,)):
             # Identifiers inserted into SQL below must be one of these two known spellings.
             key = name.removesuffix("_") if kind == "stickers" else name
-            if key in names:
+            if key in names or (table == STICKERS and key == "product_id"):
                 require(hidden == 0 and key not in fields, "列重复或不是普通字段")
                 fields[key] = '"' + name + '"'
         require(all(k in fields for k in names), "指定备份字段不兼容")

@@ -11,7 +11,8 @@ from published_export.content import Budget, Rejected, field, join, safe_url, xm
 from .source import STICKER_ORDER, PACKAGES, MEMBERS, CAPTIONS, STICKERS
 
 FAV_TYPES = {1: "文本", 2: "图片", 3: "语音", 4: "视频", 5: "链接", 6: "位置", 7: "音乐",
-             8: "文件", 14: "聊天记录", 18: "笔记", 19: "小程序", 20: "视频号", 37: "表情"}
+             8: "文件", 10: "商品", 14: "聊天记录", 16: "其他收藏", 18: "笔记", 19: "小程序",
+             20: "视频号", 24: "轻应用", 37: "表情"}
 RECORD_TYPES = {1: "文本", 2: "图片", 3: "名片", 4: "语音", 5: "视频", 6: "链接",
                 7: "位置", 8: "文件", 17: "聊天记录", 19: "小程序", 22: "小程序", 37: "表情"}
 CATEGORIES = {"图片": "image", "表情": "image", "语音": "audio", "视频": "video", "文件": "file"}
@@ -67,6 +68,26 @@ def fields(node, *paths):
     return ""
 
 
+def normalize_references(text):
+    # Some old text favorites store XML 1.0 forbidden controls as numeric references.
+    def scalar(m):
+        s = m[1]
+        n = int(s[1:], 16) if s.startswith("x") else int(s)
+        if n in (9, 10, 13) or 32 <= n <= 0xd7ff or 0xe000 <= n <= 0xfffd or 0x10000 <= n <= 0x10ffff:
+            return m[0]
+        return "\ufffd"
+
+    return re.sub(r"&#(x[0-9a-fA-F]{1,8}|[0-9]{1,9});", scalar, text)
+
+
+def part_details(part):
+    fmt = field(part, "datafmt").lower().lstrip(".")
+    size = field(part, "fullsize")
+    return " · ".join(filter(None, (
+        fmt.upper() if re.fullmatch("[a-z0-9]{1,8}", fmt) else "",
+        "{:,} 字节".format(int(size)) if re.fullmatch("[1-9][0-9]{0,12}", size) else "")))
+
+
 def favorite_parts(container, entry, budget, record, depth=0):
     if depth > 6:
         entry.warnings.append("depth_limit")
@@ -78,6 +99,8 @@ def favorite_parts(container, entry, budget, record, depth=0):
         budget.remaining -= 1
         typ = part.get("datatype", "")
         label = (RECORD_TYPES if record else FAV_TYPES).get(int(typ) if re.fullmatch("[0-9]{1,5}", typ) else 0, "未知项")
+        if not record and entry.label == "其他收藏" and typ == "15" and field(part, "datafmt").lower().lstrip(".") == "mp4":
+            entry.label = label = "视频"
         nested = part.find("recorditem")
         if nested is not None:
             label = "聊天记录"
@@ -91,6 +114,10 @@ def favorite_parts(container, entry, budget, record, depth=0):
                     field(part, "datafmt").lower().lstrip(".") in ("htm", "html"))
             entry.add_slot("note" if note else CATEGORIES[label], field(part, "fullmd5"))
         detail = join(title, text, link(fields(part, "weburlitem/clean_url", "weburlitem/pageurl", "link")))
+        if not record and not detail and label in ("未知项", "链接"):
+            continue
+        if label in CATEGORIES:
+            detail = join(detail, part_details(part))
         who = field(part, "datasrcname") if record else ""
         yield "  " * depth + " · ".join(filter(None, (label, who, detail)))
         if nested is not None:
@@ -108,14 +135,28 @@ def favorite(key, typ, epoch, content):
         else:
             budget = Budget()
             budget.remaining = 5000
-            root = xml_root(text, budget, entry.warnings)
+            try:
+                root = xml_root(text, budget, entry.warnings)
+            except Rejected as exc:
+                if typ != 1 or str(exc) != "malformed_xml" or "<![CDATA[" in text:
+                    raise
+                fixed = normalize_references(text)
+                if fixed == text:
+                    raise
+                root = xml_root(fixed, budget, entry.warnings)
+                entry.warnings.append("invalid_xml_character_replaced")
             if root.tag != "favitem":
                 root = root.find("favitem")
             if root is None or root.get("type", str(typ)) != str(typ):
                 raise Rejected("favorite_type_mismatch")
-            head = join(fields(root, "title", "weburlitem/pagetitle", "appbranditem/sourcedisplayname"),
-                        fields(root, "desc", "weburlitem/pagedesc", "locitem/poiname", "locitem/label"),
-                        link(fields(root, "weburlitem/clean_url", "weburlitem/pageurl", "link")))
+            head = join(fields(root, "title", "weburlitem/pagetitle", "appbranditem/sourcedisplayname",
+                               "productitem/producttitle", "liteappitem/title"),
+                        fields(root, "desc", "weburlitem/pagedesc", "locitem/poiname", "locitem/label",
+                               "productitem/productdesc", "liteappitem/des"),
+                        field(root, "finderFeed/nickname") if typ == 20 else "",
+                        field(root, "finderFeed/desc") if typ == 20 else "",
+                        link(fields(root, "weburlitem/clean_url", "weburlitem/pageurl", "link", "source/link"))
+                        if typ == 5 else "")
             lines = list(favorite_parts(root, entry, budget, typ == 14))
             entry.text = "\n".join(([head] if head else []) + lines)
             if not entry.slots and entry.label in CATEGORIES:
@@ -192,6 +233,13 @@ def moments(db, scope, omitted):
                                    field(node, "contentobject/type") in ("4", "15")) else "image"
             url = media.find("url")
             entry.add_slot(category, url.get("md5") if url is not None else "")
+            size = media.find("size")
+            if size is not None:
+                dims = [size.get(key, "") for key in ("width", "height")]
+                if all(re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6})?", d) and int(float(d)) > 0 for d in dims):
+                    label = "视频" if category == "video" else "图片"
+                    entry.text = join(entry.text, "%s %d · %d × %d" % (
+                        label, len(entry.slots), int(float(dims[0])), int(float(dims[1]))))
         if not entry.text and not entry.slots:
             entry.warnings.append("no_readable_content")
         yield entry
@@ -204,8 +252,16 @@ def stickers(db, cols, group):
         caption = "''"
         if STICKERS in cols:
             c = cols[STICKERS]
-            caption = (f'(SELECT {c["caption"]} FROM {STICKERS} WHERE {c["md5"]}=m.{key} COLLATE NOCASE '
-                       'ORDER BY rowid LIMIT 1)')
+            fallback = "''"
+            if CAPTIONS in cols and "product_id" in c:
+                names = cols[CAPTIONS]
+                fallback = (f'(SELECT a.{names["caption"]} FROM {CAPTIONS} a '
+                            f'WHERE a.{names["md5"]}=s.{c["md5"]} COLLATE NOCASE '
+                            f'AND a.{names["package_id"]}=s.{c["product_id"]} COLLATE BINARY '
+                            f'AND length(a.{names["caption"]})>0 '
+                            f"ORDER BY lower(a.{names['language']}) IN ('zh_cn','zh_hans','zh') DESC,a.rowid LIMIT 1)")
+            caption = (f"""(SELECT coalesce(nullif(s.{c["caption"]},''),{fallback}) """
+                       f'FROM {STICKERS} s WHERE s.{c["md5"]}=m.{key} COLLATE NOCASE ORDER BY s.rowid LIMIT 1)')
         sql = f"SELECT m.{key},{caption} FROM {order} m ORDER BY m.rowid"
         params = ()
         label = "收藏表情" if group == "favorites" else "自定义表情"

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>微信资料 · 本机归档</title>
+  <link rel="stylesheet" href="site.css">
+  <script defer src="entries.js"></script>
+  <script defer src="site.js"></script>
+</head>
+<body>
+  <header>
+    <div class="top">
+      <strong><span class="logo" aria-hidden="true">收</span> 微信资料</strong>
+      <nav aria-label="资料分类">
+        <a href="#favorites" id="favorites">收藏</a>
+        <a href="#stickers" id="stickers">表情包</a>
+        <a href="#moments" id="moments">我的朋友圈</a>
+      </nav>
+      <a id="chats" hidden rel="noreferrer noopener" href="http://127.0.0.1:8876/">返回聊天 ↗</a>
+    </div>
+  </header>
+  <main>
+    <aside>
+      <p class="eyebrow" id="group-title">分类浏览</p>
+      <div id="facets" aria-label="分类筛选"></div>
+      <div class="footnote">本机快照 · 只读<br>仅展示已导出的内容，不联网补图。</div>
+    </aside>
+    <section class="content">
+      <p class="eyebrow">个人归档 / 本机可见</p>
+      <h1 id="heading">正在打开资料</h1>
+      <p id="intro"></p>
+      <div class="tools">
+        <label class="query"><span>搜索</span><input type="search" autocomplete="off" spellcheck="false" id="q" placeholder="搜索内容" aria-label="搜索内容"></label>
+        <select id="year" aria-label="时间筛选"></select>
+        <button id="clear" type="button">重置</button>
+      </div>
+      <div class="line">
+        <span id="result" role="status">如果本提示未消失，请检查归档文件是否齐全。</span>
+        <div class="paging">
+          <button type="button" id="previous" aria-label="上一页">‹</button>
+          <span id="number"></span>
+          <button type="button" id="next" aria-label="下一页">›</button>
+        </div>
+      </div>
+      <div id="items"></div>
+      <button type="button" id="more" hidden>下一页 →</button>
+    </section>
+  </main>
+</body>
+</html>
