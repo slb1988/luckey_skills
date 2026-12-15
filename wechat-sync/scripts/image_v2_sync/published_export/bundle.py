@@ -30,7 +30,7 @@ def copy_assets(root, folder, files):
             require(h.hexdigest() == sha and output.tell() == size, "媒体摘要不符")
 
 
-def inventory(folder, device):
+def inventory(folder, device, names=NAME):
     result = {}
     directory(folder, device, private=True)
     for entry in folder.iterdir():
@@ -40,7 +40,7 @@ def inventory(folder, device):
             directory(entry, device, private=True)
             paths = entry.iterdir()
         else:
-            require(NAME.fullmatch(entry.name), "包内出现未知文件")
+            require(names.fullmatch(entry.name), "包内出现未知文件")
             paths = [entry]
         for path in paths:
             media = path.parent != folder
@@ -54,16 +54,21 @@ def inventory(folder, device):
     return result
 
 
-def verify(folder, device, expected=None):
+def verified_manifest(folder, device, expected, names=NAME):
     directory(folder, device, private=True)
     with regular(folder / "manifest.json", device, private=True) as handle:
         raw = handle.read()
     actual = hashlib.sha256(raw).hexdigest()
     require(expected is None or expected == actual, "清单摘要不符")
     manifest = strict(raw)
-    require(manifest["version"] == 1 and manifest["summary"]["messages"] > 0, "导出清单版本或计数无效")
-    files = inventory(folder, device)
+    files = inventory(folder, device, names)
     require(encode(files) == encode(manifest["files"]) and "resource-report.jsonl" in files, "文件清单不匹配")
+    return manifest, files, actual
+
+
+def verify(folder, device, expected=None):
+    manifest, files, actual = verified_manifest(folder, device, expected)
+    require(manifest["version"] == 1 and manifest["summary"]["messages"] > 0, "导出清单版本或计数无效")
     summary = manifest["summary"]
     require(sum(c["messages"] for c in summary["conversations"].values()) == summary["messages"], "消息总数不符")
     for key, counts in summary["conversations"].items():
@@ -79,6 +84,11 @@ def verify(folder, device, expected=None):
             require(count == counts["messages"], "消息条数不符")
     if "html" in summary["formats"]:
         require({"index.html", "reader.css", "reader.js"}.issubset(files), "阅读页资源不完整")
+    verify_resources(folder, device, files, summary)
+    return dict(manifest_sha256=actual, files=len(files), messages=summary["messages"], assets=summary["assets"])
+
+
+def verify_resources(folder, device, files, summary):
     referenced = set()
     with regular(folder / "resource-report.jsonl", device, private=True) as stream:
         for line in stream:
@@ -90,7 +100,25 @@ def verify(folder, device, expected=None):
     require(referenced == {name for name in files if name.startswith("assets/")} and
             len(referenced) == summary["assets"] and
             sum(files[name]["size"] for name in referenced) == summary["asset_bytes"], "媒体集合不匹配")
-    return dict(manifest_sha256=actual, files=len(files), messages=summary["messages"], assets=len(referenced))
+
+
+def deliver(root, folder, manifest, check):
+    raw = (encode(manifest) + "\n").encode()
+    with (folder / "manifest.json").open("xb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    device = root.stat().st_dev
+    result = check(folder, device, hashlib.sha256(raw).hexdigest())
+    check_space(root, 0)
+    destination = root / "exports"
+    destination.mkdir(mode=0o700, exist_ok=True)
+    directory(destination, device, private=True)
+    job = secrets.token_hex(16)
+    target = destination / job
+    require(not os.path.lexists(target), "目标已存在")
+    folder.rename(target)
+    return dict(result, job=job, path=str(target), state="verified")
 
 
 def export(root, options, expected, open_snapshot=snapshot):
@@ -112,18 +140,4 @@ def export(root, options, expected, open_snapshot=snapshot):
         render(folder, work, selection)
         copy_assets(root, folder, selection.files)
         manifest = dict(version=1, summary=summary, titles=selection.titles, files=inventory(folder, device))
-        raw = (encode(manifest) + "\n").encode()
-        with (folder / "manifest.json").open("xb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        result = verify(folder, device, hashlib.sha256(raw).hexdigest())
-        check_space(root, 0)
-        destination = root / "exports"
-        destination.mkdir(mode=0o700, exist_ok=True)
-        directory(destination, device, private=True)
-        job = secrets.token_hex(16)
-        target = destination / job
-        require(not os.path.lexists(target), "目标已存在")
-        folder.rename(target)
-        return dict(result, job=job, path=str(target), state="verified")
+        return deliver(root, folder, manifest, verify)

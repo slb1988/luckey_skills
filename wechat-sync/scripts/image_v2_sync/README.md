@@ -6,7 +6,8 @@
 |---|---|
 | `sync_all.py` | 一次同步的入口：默认收最新，`--include-history` 才补历史 → 确认停写 → 发布 → 幂等 → 媒体 → 检查 |
 | `export_published.py` / `published_export/` | [独立限定导出](../../references/published-export.md)：预检 → Markdown、JSONL、静态 HTML 和可选已关联媒体 → 核验，不触发同步 |
-| `test_export_published.py` / `test_export_page.cjs` | 合成档案、只读适配器及断网 Chrome 测试 |
+| `export_collections.py` / `collection_export/` | [独立备份导出](../../references/collection-export.md)：收藏逐条 Markdown、表情分类、本人朋友圈，先检查结构，媒体仅限已审核清单 |
+| `test_export_published.py` / `test_export_collections.py` / `test_export_page.cjs` | 合成档案、备份、只读适配器及断网 Chrome 测试 |
 | `latest_messages.py` | 用原采集器的受管事务按各表已提交的尾部增量读取，不推进历史游标 |
 | `test_sync_all.py` | 模拟采集器和时钟，验证追平、显式分段、停滞和停写校验 |
 | `image_v2_sync.py` | 生产媒体模块的源码，覆盖图片/大图（V2 内存解密）、附件、语音和视频。生产执行的是 `/Volumes/Data/wechat-sync/` 下的钉住副本 |

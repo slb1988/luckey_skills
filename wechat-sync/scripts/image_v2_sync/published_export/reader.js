@@ -4,12 +4,18 @@ const list = byId('timeline');
 const ends = JSON.parse(list.dataset.ends);
 const chat = list.dataset.chat;
 const notice = byId('status');
-const labels = {voice_exact:'语音',voice_original:'语音原件',video_original:'视频原件',
+const labels = {image:'图片',audio:'音频原件',file:'文件',video:'视频',voice_exact:'语音',voice_original:'语音原件',video_original:'视频原件',
   video_compatible:'兼容视频',attachment_original:'附件',thumbnail:'缩略图',hd_variant:'大图'};
-const states = {unlinked:'未关联', skipped:'按设置跳过', thumbnail_only:'仅缩略图',
+const states = {text_only:'已提取正文',partial:'仅部分已关联',download_only:'仅供下载',unlinked:'未关联', skipped:'按设置跳过', thumbnail_only:'仅缩略图',
   cover_only:'仅视频封面', not_playable:'无可播放版本', unsupported:'格式不支持', available:'可用'};
 let pages = [], position = 0, total = 0, busy = false;
 const cache = new Map();
+if (list.dataset.collection) {
+  byId('sender').parentNode.hidden = true;
+  if (list.dataset.collection === 'stickers') {
+    for (const id of ['since','until']) byId(id).parentNode.hidden = true;
+  }
+}
 
 function element(parent, tag, text, cls) {
   const node = document.createElement(tag);
@@ -46,7 +52,7 @@ async function load(i) {
 function draw(parent, row) {
   const box = element(parent, 'article', undefined, row.direction);
   box.id = row.id;
-  element(box, 'small', row.sender + ' · ' + row.time.replace('T',' ') + ' · ' + row.kind);
+  element(box, 'small', [row.sender,row.time.replace('T',' '),row.kind].filter(Boolean).join(' · '));
   if ('reply' in row) {
     if (row.reply) element(box,'a','查看引用原消息 ↗','reply').href = '#' + row.reply;
     else element(box,'p','引用不在选区或无法定位','notice');

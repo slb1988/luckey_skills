@@ -1,5 +1,5 @@
 'use strict';
-// Run only on the isolated seven-record test_export_published.py fixture.
+// Run only on the isolated test_export_published.py / test_export_collections.py fixtures.
 const fs = require('node:fs'), path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {spawn} = require('node:child_process');
@@ -68,6 +68,17 @@ async function test() {
   await call('Page.navigate',{url:url('index.html')});
   await until('document.querySelector(".chat") !== null','index');
   await evaluate('document.querySelector(".chat").click()');
+  if (process.argv[3] === '--collections') {
+    await until('document.querySelectorAll("article").length===2','Moments list');
+    await until('document.querySelector("#m1 img")?.naturalWidth===12','animation decoded');
+    await evaluate('document.querySelector("video").play().then(()=>true)');
+    await until('document.querySelector("video").currentTime>0','moment video clock');
+    await evaluate('document.querySelector("#query").value="second item";document.querySelector("#search").click()');
+    await until('document.querySelectorAll("article").length===1 && !!document.getElementById("m2")','moment search');
+    assert.equal(external,0);
+    console.log('Moved local collection, animation, video playback, search and 0 HTTP requests OK');
+    return;
+  }
   await until('document.querySelectorAll("article").length===4','first page');
   assert.equal(await evaluate('document.querySelectorAll("#m1 img").length'),0);
   await until('document.querySelector("#m2 img")?.naturalWidth===8','decoded image');

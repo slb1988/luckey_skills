@@ -14,7 +14,7 @@ MAX_ROWS = 500
 MAX_BYTES = 4 * 1024**2
 STATUS = {"unlinked": "未关联", "skipped": "按设置跳过", "thumbnail_only": "仅缩略图",
           "cover_only": "仅视频封面", "not_playable": "无可播放版本", "unsupported": "格式不支持",
-          "available": "可用"}
+          "available": "可用", "partial": "仅部分已关联", "download_only": "仅供下载", "text_only": "已提取正文"}
 
 
 def markdown(value):
@@ -100,15 +100,15 @@ class Pages:
         self.rows.clear()
         self.size = 0
 
-    def finish(self, title):
+    def finish(self, title, collection=""):
         self.flush()
-        body = """<a href="index.html">← 全部会话</a>
+        body = """<a href="index.html">← 返回目录</a>
 <section id="controls" aria-label="筛选">
 <label>搜索正文<input type="search" id="query"></label><label>发言人<input type="search" id="sender"></label>
 <label>从<input type="date" id="since"></label><label>到（含）<input type="date" id="until"></label>
 <button id="search">筛选</button><button id="reset">全部</button><button id="print">打印全部命中</button></section>
 <nav><button id="prev">上一页</button><span id="status" role="status">正在加载…</span><button id="next">下一页</button></nav>
-<section id="timeline" data-chat="%s" data-ends="%s"></section>""" % (self.key, encode(self.ends))
+<section id="timeline" data-chat="%s" data-ends="%s" data-collection="%s"></section>""" % (self.key, encode(self.ends), escape(collection))
         (self.folder / (self.key + ".html")).write_text(page(title, body, True), encoding="utf-8")
 
 
