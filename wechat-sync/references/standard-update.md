@@ -1,16 +1,17 @@
-# 标准更新流程：同步 + 重启网页前后端
+# 标准更新流程：同步与网页发布
 
-用户说“同步”“更新”或“同步 & 重启 web 前后端”时，按本流程执行。一轮约 22 分钟，整个过程只需一次后台命令加一次阶段监视。各阶段的门槛和理由见 [本地媒体同步](local-media-sync.md) 和 [fast 同步操作](fast-sync-operations.md)；本文只规定顺序和验收点，避免重复检查。
+用户说“同步”“更新”或“同步 & 重启 web 前后端”时，按本流程执行。消息提交和前端构建后，现有服务即可提供新内容；后端按第 3 节判断是否重启。一轮约 22 分钟，整个过程只需一次后台命令加一次阶段监视。各阶段的门槛和理由见 [本地媒体同步](local-media-sync.md) 和 [fast 同步操作](fast-sync-operations.md)；本文只规定顺序和验收点，避免重复检查。
 
 ```sh
 ROOT=/Volumes/Data/wechat-sync
 PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/python3'
-SYNC=<技能目录>/scripts/image_v2_sync
+SYNC="${SKILL:?请先指定 wechat-sync 技能的绝对目录}/scripts/image_v2_sync"
 ```
 
 ## 0. 前置检查（只读，1 分钟内）
 
-- `mount | grep /Volumes/Data` 有输出；`lsof -nP -iTCP:8876 -sTCP:LISTEN` 记下现有 `serve.py` 的 pid。
+- 用 `mount | grep -F ' on /Volumes/Data ('` 确认 Data 卷已挂载，`$ROOT/collector/work/` 已存在且位于该卷。缺失就停止，不创建目录或回退内盘。同步和服务日志都在此工作目录用 `mktemp` 创建。
+- 用 `lsof -nP -iTCP:8876 -sTCP:LISTEN` 记下现有 `serve.py` 的 PID。
 - 看最近一轮 `validation/sync-*/stages.jsonl` 的最后几行：
   - `stage: complete`：直接开始新一轮。
   - `stage: blocked`：其中的 `reason` 不说明原因。`sync_all` 的每个 `require` 失败都抛 `FullRequired('reconcile_required: …')`，消息超过 160 字符时 `safe_error` 只保留类名，所以 `reason: FullRequired` 只表示“某项检查失败”。要看 blocked 前最后一个阶段的 `rc`，以及同目录下 `<该阶段>.log` 的结尾：`rc=-2` 且日志结尾是 `KeyboardInterrupt`，说明是手动中断，不是被保护规则拒绝，直接开新一轮即可。被中断的 media publish 会由下一轮的 `resume_media` 按同一 plan 自动续跑；被中断的 media plan 没有写任何东西。
@@ -20,13 +21,21 @@ SYNC=<技能目录>/scripts/image_v2_sync
 ## 1. 启动同步（一次后台命令）
 
 ```sh
-cd "$SYNC" && "$PY" -B sync_all.py --media-scope pending \
-  --check <群A> --check <群B> > /tmp/wechat-sync-run.log 2>&1; echo "EXIT=$?" >> /tmp/wechat-sync-run.log
+(
+  cd "$SYNC" || exit 1
+  log=$(mktemp "$ROOT/collector/work/sync-run.XXXXXX") || exit 1
+  printf 'log=%s\n' "$log"
+  rc=0
+  "$PY" -B sync_all.py --media-scope pending \
+    --check "${GROUP_A:?需指定群 A}" --check "${GROUP_B:?需指定群 B}" > "$log" 2>&1 || rc=$?
+  printf 'EXIT=%s\n' "$rc" >> "$log"
+  exit "$rc"
+)
 ```
 
-- 用 `run_in_background` 运行，不要放在会被短超时打断的前台。`--check` 选 2 个近期活跃、各约 1–2 千条消息的群；上一轮 result 的 `checks` 里的会话可以直接沿用。
+- 先将 `GROUP_A`、`GROUP_B` 设为两个近期活跃、各约 1–2 千条消息的群 ID，可沿用上一轮 result 的 `checks`。用 `run_in_background` 运行，不要放在会被短超时打断的前台。
 - 监视方法：对本轮 `validation/sync-<id>/stages.jsonl` 执行 `tail -F` 并 `grep --line-buffered -v '"stage":"poll"'`，只看阶段变化。macOS 的 `cut` 没有 `--line-buffered`，不要放进管道。
-- 退出码 0、stdout 最后一行是 `stage: complete` 的 result JSON，才算完成。
+- 同步进程退出码为 0（日志末尾 `EXIT=0`），且此前最后一条 JSON 为 `stage: complete`，才算完成。仅有 `result.json` 不代表会话检查通过。
 
 各阶段耗时参考（2026-12-13 实测，一轮 438 个事件）：
 
@@ -47,19 +56,39 @@ cd "$SYNC" && "$PY" -B sync_all.py --media-scope pending \
 - 构建只写 `frontend/dist/`，不碰数据库，可以和采集并行。vite 会先清空 dist；旧 hash 的资源失效，已打开的页面刷新即可。
 - `frontend_route.py` 每次请求都从磁盘读取 dist，构建后不重启也立即生效；重启是为了加载后端代码。
 
-## 3. 重启后端（必须等 sync_all 退出）
+## 3. 后端按需重启与网页验收
 
-- 采集、发布和媒体 publish 期间不要重启。主库是 rollback journal 模式，写连接 timeout=0，重启时的读流量可能让 commit 失败。用户已长期授权重启，不用每次询问，但要在汇报中说明。
-- 步骤：确认没有 `sync_all` / `image_v2_sync` 进程在运行 → `kill <旧pid>` → 等端口释放 → `cd $ROOT && nohup ./start.sh > /tmp/wechat-serve-8876.log 2>&1 &`。日志出现 `Read-only full-export viewer on 0.0.0.0:8876; conversations=…` 即启动成功。
+`start.sh` 监听 `0.0.0.0:8876`，同一局域网的设备无需登录即可访问聊天记录。**每次启动或重启前都要说明风险并取得当次明确确认**，历史批准不沿用（见[操作教训与验收清单](operations-lessons.md)）。未确认时保持现有进程，用它验收；若服务未运行，单独报告网页未验收。
+
+需要重启且已获确认时，等 `sync_all` 退出，确认没有 `sync_all` / `image_v2_sync` 进程在运行。主库使用 rollback journal，写连接 `timeout=0`，重启时的读流量可能让提交失败。核对监听 PID 确属 `$ROOT/backend/serve.py`，再向该进程发送 `TERM`，等端口释放后启动：
+
+```sh
+(
+  cd "$ROOT" || exit 1
+  log=$(mktemp "$ROOT/collector/work/serve-8876.XXXXXX") || exit 1
+  nohup ./start.sh </dev/null > "$log" 2>&1 &
+  printf 'pid=%s log=%s\n' "$!" "$log"
+)
+```
+
+- 启动后核对日志出现 `Read-only full-export viewer on 0.0.0.0:8876; conversations=…`。
 - 验收只用 `http://127.0.0.1:8876`：`/`、`/app/assets/<新 hash>.js|.css`、`/api/conversations?limit=1` 都返回 200。
 - Host 校验规则：`server.py guard()` 要求 `Host` 等于这次连接实际到达的本机地址加端口（`getsockname()[0]:port`）。所以 `localhost:8876` 会 403；用 127.0.0.1 连接却带局域网 IP 作 Host 头也会 403。本机 IP 会变，给用户的地址和验收都用 `127.0.0.1:8876`，不用局域网 IP。
-- 重启后运行一次 `node "$SYNC/check_page.cjs" <群A> $ROOT/validation/sync-<id>/check-page-post-restart.json`（约 10 秒），要求 `problems=[]` 且 rendered 等于 api_messages，证明新进程和新 dist 能正常渲染。
+- 仅在重启后额外检查一次页面。将 `EVIDENCE` 设为本轮 `result.json` 的 `evidence` 相对路径，运行 `node "$SYNC/check_page.cjs" "$GROUP_A" "$ROOT/$EVIDENCE/check-page-post-restart.json"`，要求 `problems=[]` 且 `rendered` 等于 `api_messages`。
 
-## 4. 汇报（按 result JSON 填写，不另行统计）
+## 4. 汇报（只读本轮结果和阶段记录，不另行扫描）
 
 1. 采集：`collection_mode`、`polls`、`caught_up`、`collector_stopped`、`from_high → to_high`。
 2. 消息：`counts.add/preserve/revise`、`before → after`（消息数、会话数、群数）、`no_op_verified`。
-3. 媒体：`items` 和 `adds_by_proof` 按类型归并（图片大图、缩略图、视频及转码、语音）；`skipped` 中的 `reconcile_required`、`no_proven_variant` 计数；`outbox` 中 `waiting_authorization` 的数量。
-4. 检查：每个会话的 `data_ok/page_ok`、消息数、`without_usable_media`。
-5. 前后端：构建结果、新旧 pid、重启后 HTTP 与页面检查结果，以及访问地址 `http://127.0.0.1:8876/`。
+3. 媒体：按下表区分任务、变体和文件。另列 `media.skipped` 中含 `reconcile_required` 的各项及 `no_proven_variant`。
+4. 检查：逐会话报告 `checks` 中的 `data_ok`、`page_ok`，对照 `check-page-*.json` 的 `api_messages` 与 `rendered`。另列 `check-data-*.json` 的 `media.without_usable_media`，按类型报告缺口。`problems=[]` 表示所检查的内容一致，不代表所有媒体都已恢复，也不能从抽查会话推断全库。
+5. 前后端：构建结果、复用的 PID 或重启前后 PID、HTTP 与页面检查结果，以及访问地址 `http://127.0.0.1:8876/`。
 6. 上一轮如有 blocked，说明按第 0 步查到的真实原因。
+
+| 来源 | 统计口径 |
+|---|---|
+| `result.json` → `media.items` | 有新增变体的消息级计划项数。实际提交项数看 `stages.jsonl` 中 `stage=media_verify` 行的 `committed`。 |
+| `result.json` → `media.adds_by_proof` | 按证明类型统计新增变体，可归并为大图、缩略图、视频原件与转码、语音、附件。一条消息可同时新增多个变体。 |
+| `stage=media_publish` → `files_placed` | 本次实际新写入的文件数。相同 SHA 的文件可复用，不重复落盘。 |
+| `stage=media_verify` → `files_verified` | 按已提交项逐个变体回读并核验 SHA 的次数。同一文件被多条消息引用时可计多次。 |
+| `result.json` → `outbox` | 仅统计本轮消息发布涉及的任务，取值在媒体处理**之前**。`waiting_authorization` 是当时的待办数，不是处理后余量。`pending` 还会处理往期待办，不能用两者相减推算余量。 |
