@@ -19,6 +19,11 @@ PREFIX = b"window.collectionSnapshot="
 VERSION = "collection-site-1"
 
 
+def sticker_ref(value):
+    """Hash the complete canonical identifier, never the abbreviated display label."""
+    return hashlib.sha256(("wechat-sticker-v1:" + value).encode()).hexdigest()
+
+
 def group_name(root, backup, scope, sig):
     if not scope.group:
         return ""
@@ -51,10 +56,13 @@ def prepare(root, backup, selections):
             row.pop("markdown", None)
             if scope.kind == "stickers":
                 row["fingerprint"] = origin[:12]
+                row["sticker_ref"] = sticker_ref(origin)
             for slot in row.get("media", {}).get("slots", ()):
                 slots[slot["status"]] += 1
         records[scope.kind] += len(rows)
         group = dict(kind=scope.kind, name=title, rows=rows, omitted=sum(summary["omitted"].values()))
+        if scope.kind == "stickers" and scope.group.startswith("package:"):
+            group["album_ref"] = sticker_ref(scope.group.split(":", 1)[1])
         total_bytes += len(encode(group).encode())
         require(total_bytes <= MAX_BYTES, "资料页超出容量，请缩小范围")
         groups.append(group)

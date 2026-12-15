@@ -433,6 +433,8 @@ class Collections(unittest.TestCase):
             self.assertNotIn(b"</script>", body)
             self.assertNotIn(b"source_id", body)
             self.assertIn("匹配",body.decode())
+            self.assertIn(site.sticker_ref("1"*32), body.decode())
+            self.assertNotEqual(site.sticker_ref("1"*32), site.sticker_ref("1"*31+"2"))
             self.assertIn("250 × 140",body.decode())
             self.assertEqual(get("/", {"Sec-Fetch-Site":"same-site","Sec-Fetch-Mode":"navigate",
                                        "Sec-Fetch-Dest":"document"})[0],200)

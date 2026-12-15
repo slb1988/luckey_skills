@@ -31,7 +31,7 @@
     node($(key),'span',String(list.length));
   }
   $('chats').hidden = location.protocol === 'file:';
-  let section, all, facet, current, limit;
+  let section, all, facet, current, limit, lookup;
   const date = value => value.slice(0,16).replace('T',' ');
   function facets() {
     const values = [{value:'',title:'全部',n:all.length}];
@@ -51,7 +51,7 @@
       button.value = value;
       node(button,'span',title);
       node(button,'span',String(n));
-      button.onclick = () => {facet=value; render(0);window.scrollTo(0,0);};
+      button.onclick = () => {clearLookup();facet=value; render(0);window.scrollTo(0,0);};
     }
   }
   function media(box,row) {
@@ -123,10 +123,16 @@
     downloads: ['可下载附件', r=>r.media?.files.some(f=>!f.displayable)],
     missing: ['缺少原件', r=>r.media?.slots.some(s=>s.status==='skipped' || s.status==='unlinked')],
   };
+  function clearLookup() {
+    if (!lookup) return;
+    lookup = null;
+    $('lookup').hidden = true;
+    history.replaceState(null, '', '#stickers');
+  }
   function render(page) {
     const q=$('q').value.trim().toLowerCase(), year=$('year').value;
     const accepts=mediaFilters[$('attachment').value]?.[1];
-    const visible=all.filter(r=>(!facet || r.facet===facet) && (!year || r.time.startsWith(year)) &&
+    const visible=all.filter(r=>(!lookup || lookup.has(r.key)) && (!facet || r.facet===facet) && (!year || r.time.startsWith(year)) &&
       (!q || r.match.includes(q)) && (!accepts || accepts(r)));
     for (const b of $('facets').children) b.setAttribute('aria-pressed',String(b.value===facet));
     const pages=Math.ceil(visible.length/limit);
@@ -141,7 +147,7 @@
     visible.slice(current*limit,(current+1)*limit).forEach(r=>draw(fragment,r));
     if (!visible.length) {
       const empty=section==='stickers' && facet && !groups[Number(facet)].rows.length;
-      node(fragment,'p',empty?'此分类只有目录信息，备份中没有可展示的成员。':'没有符合条件的条目。','empty');
+      node(fragment,'p',lookup?'当前资料包中没有匹配的表情。':empty?'此分类只有目录信息，备份中没有可展示的成员。':'没有符合条件的条目。','empty');
     }
     $('items').replaceChildren(fragment);
   }
@@ -149,7 +155,9 @@
     facet='';$('q').value='';$('year').value='';$('attachment').value='';render(0);
   }
   function route(){
-    const [requested,mediaFilter]=location.hash.slice(1).split('/');
+    const [requested,mediaFilter,ref,album,...extra]=location.hash.slice(1).split('/');
+    lookup=null;
+    $('lookup').hidden=true;
     section=Object.hasOwn(names,requested)?requested:'favorites';
     document.body.dataset.view=section;
     document.title=names[section]+' · 微信资料';
@@ -179,15 +187,26 @@
     const omitted=groups.filter(g=>g.kind===section).reduce((n,g)=>n+g.omitted,0);
     if(omitted) $('intro').textContent+=' 另有 '+omitted+' 条未通过核对。';
     facets();reset();
-    if (Object.hasOwn(mediaFilters,mediaFilter)) {
+    if(section==='stickers' && mediaFilter==='item') {
+      const valid = s => /^[a-f0-9]{64}$/.test(s || '');
+      const matched=valid(ref) && !extra.length && (album===undefined || valid(album))
+        ? all.filter(r=>r.sticker_ref===ref && (!album || !groups[Number(r.facet)].album_ref ||
+            groups[Number(r.facet)].album_ref===album)) : [];
+      lookup=new Set(matched.map(r=>r.key));
+      $('lookup').hidden=false;
+      $('lookup').textContent=matched.length
+        ? '聊天表情 · '+(matched.some(r=>r.media?.files.length)?'已匹配原件':'已匹配目录说明，原图未恢复')
+        : '聊天表情 · 未匹配';
+      render(0);
+    } else if (Object.hasOwn(mediaFilters,mediaFilter)) {
       $('attachment').value=mediaFilter;
       if ($('attachment').value) render(0);
       else $('attachment').value='';
     }
     window.scrollTo(0,0);
   }
-  $('q').oninput=$('year').onchange=$('attachment').onchange=()=>render(0);
-  $('clear').onclick=reset;
+  $('q').oninput=$('year').onchange=$('attachment').onchange=()=>{clearLookup();render(0);};
+  $('clear').onclick=()=>{clearLookup();reset();};
   $('previous').onclick=()=>{render(current-1);window.scrollTo(0,0);};
   $('next').onclick=$('more').onclick=()=>{render(current+1);window.scrollTo(0,0);};
   document.addEventListener('keydown',e=>{

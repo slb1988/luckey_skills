@@ -86,6 +86,17 @@ async function test() {
       return [decoded,seen.size,pages];
     })()`);
     assert.deepEqual(counts,[402,402,9]);
+    const [ref,album]=await evaluate('(()=>{ const g=window.collectionSnapshot.find(g=>g.album_ref && g.rows.length); return [g.rows[0].sticker_ref,g.album_ref]; })()');
+    assert.match(ref,/^[a-f0-9]{64}$/);
+    assert.match(album,/^[a-f0-9]{64}$/);
+    await evaluate("location.hash='#stickers/item/"+ref+"/"+album+"'");
+    await until('document.querySelector("#result").dataset.count==="1" && !!document.querySelector("article img")','exact lookup');
+    await evaluate("location.hash='#stickers/item/"+ref+"/"+'f'.repeat(64)+"'");
+    await until('document.querySelector("#result").dataset.count==="0"', 'wrong album refused');
+    await evaluate("location.hash='#stickers/item/"+ref.slice(0,12)+"'");
+    await until('document.querySelector("#result").dataset.count==="0"', 'short key not matched');
+    await evaluate('document.getElementById("clear").click()');
+    await until('document.querySelector("#result").dataset.count==="402"', 'reset exact lookup');
     assert.equal(external,0);
     console.log('Synthetic offline site: 402 unique images decoded on 9 pages, 0 HTTP requests');
     return;
