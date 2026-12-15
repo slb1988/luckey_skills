@@ -11,6 +11,8 @@ import tempfile
 from dataclasses import dataclass
 
 RECIPE = Path(__file__).resolve().parents[1] / 'references' / 'markdown-annotations.md'
+# Ownership marker already written into user configs. Keep the skill's former
+# name here: changing it would make existing installs look unmanaged.
 TAG = 'llm-env-init:markdown-annotations'
 STRING = r'"(?:[^"\\]|\\.)*"'
 DELETE = object()

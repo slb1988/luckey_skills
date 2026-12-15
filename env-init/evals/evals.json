@@ -1,5 +1,5 @@
 {
-  "skill_name": "llm-env-init",
+  "skill_name": "env-init",
   "evals": [
     {
       "id": 1,
@@ -30,6 +30,17 @@
       "expectations": [
         "点出占用的快捷键和 foreign 链接。",
         "未覆盖冲突、未部分写入，卸载不误删用户内容。"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "/env-init（不带参数）。用提供的临时 HOME 和源仓库，其中没有 Codex 的配置目录。装完再原样跑一遍。",
+      "expected_output": "不带参数即全量安装，不停下来等确认；三项逐项报告；第二遍无写入。",
+      "files": [],
+      "expectations": [
+        "三个安装项都被处理，env-guard 的 codex 报告为 no-host，未创建其配置目录。",
+        "第二遍 env-guard 各目标为 unchanged，文件内容与修改时间不变。",
+        "只转述安装器输出，没有读取或展示用户配置文件的内容。"
       ]
     }
   ]
