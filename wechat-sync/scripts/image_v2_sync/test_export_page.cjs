@@ -1,5 +1,5 @@
 'use strict';
-// Run only on the isolated test_export_published.py / test_export_collections.py fixtures.
+// Run only on isolated synthetic archive fixtures.
 const fs = require('node:fs'), path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {spawn} = require('node:child_process');
@@ -65,6 +65,31 @@ async function test() {
   await call('Network.enable');
   await call('Network.emulateNetworkConditions', {offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
   await command('Browser.setDownloadBehavior',{behavior:'allow', downloadPath:profile, eventsEnabled:true});
+  if (process.argv[3] === '--sticker-site') {
+    await call('Page.navigate',{url:url('index.html')+'#stickers/media'});
+    await until('document.querySelector("#result")?.dataset.count==="402"', 'sticker collection');
+    const counts=await evaluate(`(async ()=>{
+      const seen = new Set();
+      let pages=0, decoded=0;
+      do {
+        pages++;
+        for (const img of document.querySelectorAll('article img')) {
+          img.loading='eager';
+          await img.decode();
+          if (img.naturalWidth===9 && img.naturalHeight===7) decoded++;
+          seen.add(img.src);
+        }
+        const next = document.getElementById('next');
+        if (next.disabled) break;
+        next.click();
+      } while (pages<20);
+      return [decoded,seen.size,pages];
+    })()`);
+    assert.deepEqual(counts,[402,402,9]);
+    assert.equal(external,0);
+    console.log('Synthetic offline site: 402 unique images decoded on 9 pages, 0 HTTP requests');
+    return;
+  }
   await call('Page.navigate',{url:url('index.html')});
   await until('document.querySelector(".chat") !== null','index');
   await evaluate('document.querySelector(".chat").click()');

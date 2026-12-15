@@ -47,6 +47,30 @@ set -- "$@" --schema '<schema_sha256>' --owner '<本人UID>' --since 2026-01-01 
 - 结构和媒体检查均不需要提供密码或密钥，不自动安装依赖。不要根据本说明自行批量寻找媒体或导出全账号备份。
 - 若已批准从现有聊天归档补收藏原件，先以本次选区冻结收藏 ID、槽位、源会话 ID、消息 ID、内容 MD5 和非零长度，按清单摘要限定查找。仅复用已发布、身份唯一、消息快照及关联均吻合的原件；复核角色、字节数、MD5、归档 SHA-256 和复制回读结果。不要读无关会话、拿封面或转码派生文件替代原件。表情文件名、专辑偏移量只提供定位线索，未解码或未核实正文摘要的缓存不放入网页。
 
+## 离线表情原件
+
+已有微信等正常导出的**可读文件**时，用 `prepare_stickers.py` 批量接入。它不访问微信目录、进程、钥匙串或网络。定位到原始缓存不等于取得可读原件；不可识别的缓存、缩略图、截图、重编码图片或摘要不符的文件不能充当原图。保留密文时只在当次明确授权、逐项冻结并核对 SHA 后隔离留存，不放入网页。
+
+1. 确认当前账号、指定备份和本次批准的表情分类。沿用下节的私有 `collection-request.json` 格式，保留已有媒体摘要。选择独立的 Data 私有目录，将本次授权文件及 `sticker-files.json` 放在同一层；不接受目录递归、链接或外部路径。下例文件名、专辑 ID 仅作示意：
+
+```json
+{"version":1,"groups":[
+  {"group":"favorites","images":["a.gif","b.webp"]},
+  {"group":"package:album_id","album":"album.pack"}
+]}
+```
+
+2. 每类只出现一次，`images` 是精确列出的 GIF、WebP、PNG、JPEG 原件，按文件内容而非文件名匹配。`album` 只用于无关键词过滤的完整明文专辑，按备份成员偏移和长度切分，要求连续、无重叠、无尾字节且所有成员均能验证。每批输入合计不超过 128 MiB。检查每个原件的 MD5、全帧解码和 SHA-256；整组不符即停止，不能跳过错误成员。
+3. 在技能目录使用已绑定的 Python。先检查 `added`、`already_present` 和字节预算。获得本次写入许可后按同一选区和摘要准备；不会改旧文件或切换当前资料页。
+
+```sh
+STICKERS=scripts/image_v2_sync/prepare_stickers.py
+"$PY" -IB "$STICKERS" plan --request "$REQUEST" --inputs "$INPUTS"
+"$PY" -IB "$STICKERS" prepare --request "$REQUEST" --inputs "$INPUTS" --expect "$PLAN_SHA"
+```
+
+`prepared_not_published` 仅表示已将可读原件和分组清单追加到备份，返回新选区路径。用新选区单独执行下节的资料页预检、生成和核验，确认原有内容与媒体保留、真实图片可解码才切换。合成测试：沿用末节目录变量，执行 `CHECK_OFFLINE_BROWSER=1 "$PY" -IB scripts/image_v2_sync/test_prepare_stickers.py -v`。
+
 ## 本机汇总资料页
 
 资料页与聊天页分离。只在这台 Mac 从 `http://127.0.0.1:8876/` 的侧栏进入，或访问 `http://127.0.0.1:8877/`（`#favorites`、`#stickers`、`#moments`）。离线可直接双击对应 `exports/<job>/index.html`，须保留同目录资源。聊天页的局域网入口不提供资料文件。不要把 `entries.js`、选区文件、数据库或媒体放入前端 dist、版本库或日志。
