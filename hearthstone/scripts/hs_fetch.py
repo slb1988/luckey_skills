@@ -122,7 +122,7 @@ def cmd_login(args) -> int:
     if acct is None:
         print("登录超时，未检测到登录状态。")
         return 1
-    print("已登录:", json.dumps(acct, ensure_ascii=False)[:600])
+    print("HSReplay 已登录。")
     return 0
 
 
@@ -239,7 +239,10 @@ def cmd_fetch(args) -> int:
     print(f"logged_in: {manifest['logged_in']}")
     for name, info in manifest["files"].items():
         mark = "ok " if info["status"] == 200 else "ERR"
-        print(f"  {mark} {info['status']:>3} {info.get('bytes', ''):>8} {name} {info.get('error', '')}")
+        if name.startswith("collection__"):
+            print(f"  {mark} {info['status']:>3} collection")
+        else:
+            print(f"  {mark} {info['status']:>3} {info.get('bytes', ''):>8} {name} {info.get('error', '')}")
     return 0
 
 
