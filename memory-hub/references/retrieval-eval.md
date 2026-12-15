@@ -126,6 +126,15 @@ min_rating（默认 2）→ 确定性后处理 → Stage B 只接收 kept 源 �
 - 判分模型换 `deepseek-v4-flash`（网关约 270 tok/s，kimi-k3 约 37）延迟降到 p50 15s，但含已确认内容的
   用例 38→19、格式错误增至 10 次，已否决；`kimi-k2.7-code-highspeed` 仅约 61 tok/s，收益不足。保留
   `RETRIEVAL_LLM_MODEL` 开关（为空即复用 REVIEW_LLM_MODEL）。
+- 2026-12-15 再次切换 `RETRIEVAL_LLM_MODEL=deepseek-v4-flash`（用户指示）：导火索是 kimi-k3 单次 20–37s
+  且契约失败频发（当日 19:18 硬 503），search-v2 端到端 ~25s 击穿客户端 15s 超时（exit 124 大量出现）。
+  与 10-14 否决结论的差异：网关/上游已有 prefix cache 证据（静态 system prompt 4.4KB，暖缓存
+  cache_read≈11.5K token、Stage A 5.1s 一次过、端到端 5–7s），10-14 时无此观测。契约抖动两模型相当
+  （deepseek 当日 1 次 related_contract 双失败，kimi 同日 1 次硬 503；重放 3 用例 fmt_retry 0 vs 1）。
+  注意 `tests/eval/judge-replay/` 现存 2 个夹具已过期——kimi 与 deepseek 同样全 FAIL（期望槽位/源与现行
+  prompt 契约不符），不能作质量门禁；质量回归（10-14 的 38→19）只能靠重建回放集或观察
+  `recall_audit_stats.py` 线上指标排除。回退：删 .env 的 RETRIEVAL_LLM_MODEL 行重启。同期修复：pi 扩展
+  v4→v42 重跑 install（v42 的 memory_search 超时 120s，旧 v4 硬编码 15s 是 recall 超时的客户端根因）。
 - 注入渲染遇到含 `project:xx` 等元数据片段的条目只跳过该条（全部不安全才 fail-closed）。
 
 版本收敛（schema v29，memory-hub `f2413eb`）：`memories.supersede_key` 写入时确定性计算——
