@@ -99,7 +99,9 @@ def forward_items(container, budget, warnings, depth=1):
         except Rejected as exc:
             warnings.append(str(exc))
             return []
-    listing = container.find(".//datalist")
+    listing = container if container.tag == "datalist" else container.find("datalist")
+    if listing is None:
+        listing = container.find("recordinfo/datalist")
     if listing is None:
         listing = container
     nodes = listing.findall("dataitem")
@@ -129,6 +131,7 @@ def forward_items(container, budget, warnings, depth=1):
             entry["children"] = forward_items(nested if nested is not None else node.find("recorditem"),
                                                budget, warnings, depth + 1)
         if code in ("2", "3", "4", "8", "37"):
+            entry["category"] = {"2": "image", "3": "voice", "4": "video", "8": "file", "37": "image"}[code]
             entry["media_status"] = "unlinked"
         output.append(entry)
     return output
@@ -139,6 +142,8 @@ def app_card(root, subtype, out, budget, expand):
     if app is None:
         raise Rejected("missing_appmsg")
     typ = field(app, "type") or subtype
+    if not re.fullmatch("[0-9]{1,10}", typ):
+        typ = ""
     title = field(app, "title")
     out.update(subtype=typ, kind=CARDS.get(typ, "未识别卡片"), text=title)
     if subtype and typ != subtype:
@@ -166,6 +171,9 @@ def app_card(root, subtype, out, budget, expand):
                            field(app, "wcpayinfo/sendertitle"))
     elif typ == "6":
         out["text"] = title or field(app, "appattach/filename")
+        ext = field(app, "appattach/fileext").lower()
+        if ext in {"docx", "pptx", "xlsx", "odt", "ods", "odp", "epub", "txt", "csv", "pdf", "zip"}:
+            out["extension"] = ext
     elif typ in ("1", "4", "5", "33", "36", "87") or (typ == "44" and app.find("weappinfo") is not None):
         if typ == "44":
             out["kind"] = "小程序"

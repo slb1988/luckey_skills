@@ -7,13 +7,15 @@ description: "在 macOS 上同步、搜索、查询及限定导出用户本地�
 
 ## 何时使用
 
-查询本机微信消息、按授权会话导出 SQLite、构建可搜索的离线网页，或补充已精确关联的媒体时使用。本技能不发送消息、不上传、不自动读取所有会话。原采集 CLI 只同步消息，不等于全量媒体同步。
+查询本机微信、限定 SQLite 归档、离线网页和精确媒体关联。不发送、不上传、不自动读取全部会话。采集 CLI 只同步消息。
+
+导出所选会话的 Markdown、JSONL 或免服务 HTML 用[正式库限定导出](references/published-export.md)，不是采集库全量 `export-jsonl`。
 
 ## 本机正式成品：固定目录优先
 
-用户已指定并迁移正式档案与发布页面至 `/Volumes/Data/wechat-sync/`。后续档案、媒体、备份及验证临时文件均使用该卷；必须核实 `/Volumes/Data` 已挂载，缺失则停止，不创建假挂载目录、不回退旧内盘路径。用户要求后续同步、导出和显示更新同一份正式成品，不再创建带日期的生产目录。先读该目录的 `README.md`、`AGENTS.md`；旧 workspace 目录仅为待审查历史副本，不作为当前写入目标。当前已授权账号的采集来源也已迁至 `collector/accounts/<账号标识>/messages.sqlite3`（以现有 config 的 output 和 `collector/generation-profile.json` 为准）；WAL/journal 随 DB 位于 Data，工作/临时目录为 `collector/work/`、`collector/work/tmp/`。Application Support 仅保留小型配置、状态、原 worker.lock、凭据引用与内盘回退原件；不搬凭据、不动其他账号或微信原库。迁移结果及当前状态须核对 `validation/collector-migration-20261206-2245/`，不能仅凭本文宣称完成。
+唯一正式档案与页面：`/Volumes/Data/wechat-sync/`。先核实 `/Volumes/Data` 挂载，缺失停止，不建假挂载、不回退内盘。先读正式目录 `README.md`、`AGENTS.md`。档案、媒体、备份与验证临时文件均用该卷；同步、导出、展示沿用同一成品，不建日期生产目录，旧 workspace 副本仅供审查。当前已授权账号的采集来源也已迁至 `collector/accounts/<账号标识>/messages.sqlite3`（以现有 config 的 output 和 `collector/generation-profile.json` 为准）；WAL/journal 随 DB 位于 Data，工作/临时目录为 `collector/work/`、`collector/work/tmp/`。Application Support 仅保留小型配置、状态、原 worker.lock、凭据引用与内盘回退原件；不搬凭据、不动其他账号或微信原库。迁移结果及当前状态须核对 `validation/collector-migration-20261206-2245/`，不能仅凭本文宣称完成。
 
-迁移后新增的跨代合并工具及 `sync_once.sh --execute --mode auto` 只处理已有采集结果；先核对正式目录 `GENERATION-MERGE.md`、receipt/marker 和当前真实验证结果。fast active 后必须遵守 [fast 同步操作](references/fast-sync-operations.md)，旧文档中的 update/full 默认建议不得覆盖当前 guard。`--collect` 当前禁用，不可宣称采集已自动串联。采集和发布必须串行，禁止采集写入期间对来源库做长事务扫描或发布。遇 generation 变化不得删除保护或直接替换 sources；需验证身份映射、保留旧 canonical 行和媒体、完整保存修订，并完成实库演练及发布验证。
+跨代合并及 `sync_once.sh --execute --mode auto` 只处理已有采集结果；先核对正式目录 `GENERATION-MERGE.md`、receipt/marker 和当前真实验证结果。fast active 后必须遵守 [fast 同步操作](references/fast-sync-operations.md)，旧文档中的 update/full 默认建议不得覆盖当前 guard。`--collect` 当前禁用，不可宣称采集已自动串联。采集和发布必须串行，禁止采集写入期间对来源库做长事务扫描或发布。遇 generation 变化不得删除保护或直接替换 sources；需验证身份映射、保留旧 canonical 行和媒体、完整保存修订，并完成实库演练及发布验证。
 
 - 全量消息主库：`data/all-current-messages.sqlite3`；已有关联档案：`data/chat.sqlite`；媒体：`media/`；页面资源在正式根目录。不可误用双会话库作为全量网页数据源。
 - 后续用户授权同步/更新时，采集与发布是两个步骤：核对 fast receipt/marker、已授权来源、账号及 schema；采集成功并确认停写后，已有采集来源的发布入口为正式目录 `sync_once.sh --execute --mode auto`。worker 补丁已安装不等于新采集已验收，只启动采集器也不等于网页数据已更新。来源使用绝对路径，不猜测或扩大账号范围。
@@ -77,7 +79,7 @@ python3 "$SKILL/scripts/viewer.py" serve --output "$OUTPUT" --port 8890
 
 使用随包脚本，无需 Violoop、pip 或 Homebrew。要求 macOS 11+、Python 3.9+、Apple Command Line Tools。下文 `<skill>` 是本文件所在目录。
 
-统一入口：`"$PYTHON" "$SKILL/scripts/wechat_sync.py" <命令>`；`SKILL` 为本技能真实绝对路径，`PYTHON` 必须是当次环境已审核绑定的绝对 runtime 路径，不自动猜测系统 Python。当前生产仍固定既有 Violoop Python/SQLite，技能迁移不改变生产 runtime，不在活跃批次中换解释器。新机器先按迁移参考重新绑定并验收。查询返回 JSON，读取已有结果即可，无需启动微信、读取钥匙串或重新初始化。
+入口：`"$PYTHON" "$SKILL/scripts/wechat_sync.py" <命令>`。`SKILL` 用技能真实绝对路径，`PYTHON` 用审核绑定的绝对路径。生产固定 Violoop Python/SQLite，不猜系统 Python，不在活跃批次换解释器。新机按迁移参考重新绑定并验收。查询已有结果返回 JSON，不启动微信、读取钥匙串或重新初始化。
 
 | 意图 | 命令 |
 | --- | --- |
@@ -87,7 +89,7 @@ python3 "$SKILL/scripts/viewer.py" serve --output "$OUTPUT" --port 8890
 | 消息详情 / 后续变更 | `message <id>` / `changes --after <序号>` |
 | 同步及接口状态 | `status --json` / `api-info` |
 | 开始 / 停止 / 重启 | `start` / `stop` / `restart`；无参数即开始 |
-| 导出 JSONL | `export-jsonl`，可加 `--output /绝对路径/messages.jsonl` |
+| 采集库全量 JSONL（含原始字段） | `export-jsonl`，可加 `--output /绝对路径/messages.jsonl` |
 | 移除当前账号密钥 | `forget-key`；停止服务并保留结果 |
 
 查询先根据用户问题确定范围；按人名找消息时，先查联系人或会话，使用返回的 `username` 筛选。时间按用户时区解释；消息默认从新到旧，继续读取时传回 `next_cursor`。完整参数、HTTP 鉴权和增量消费见 [接口说明](references/api.md)。
