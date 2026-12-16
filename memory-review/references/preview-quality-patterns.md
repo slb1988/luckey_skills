@@ -50,3 +50,50 @@
 
 这些限定是事实本身的一部分，不是可删的叙述修饰；实体 `summary` 与边 `fact` 同样受此约束。
 清理错误归属实体会级联删除关联边；只涉及单条关系时可按三元组移除，保留其余有效知识。
+
+## 一次性内容
+
+关卡 1 放行不等于有长期价值（2026-12 历史决策取证：已批准预览 8.6% 带计划/提案边且全部 indexed、
+无一失效；61 条把注入的 SKILL.md 当首个用户目标）。
+
+- 计划/提案类边（`PLANS_TO_*`、`PROPOSED_FOR`、`SUGGESTED_FOR`、`RECOMMEND*`、`CONSIDER*`）一律移除；
+  加注「尚无确认」不是保留理由，方案落地后由实施会话产生事实。
+- 清理后正文实质只剩以下内容且有依据时带 rationale reject，拿不准留队列：
+  - 「CL xxxx 待提交 / 待部署」等短期状态；
+  - 未采纳的助手建议/计划（scan `unadopted_proposal`）；
+  - 一次性事件复盘（`incident_retro`：助手自我检讨、跑偏归因），事件经过不入图；
+  - 注入的 SKILL.md（`skill_template`）或已写入仓库规则文件的内容：规则文件是权威来源，grep 核到
+    已写入时，正文里「尚未修改」等过时状态入图只会与现状矛盾。
+- 同一回合（`segment:` supersede_key）已有更完整新版本：服务端 auto-review 以
+  `newer_segment_version` 转人工，旧版本通常可拒（先确认新版本未被拒）。
+
+## ai-review 归属混淆
+
+`ai-review` 在 pyautomation/TeamCity 语境指代码评审服务，不是 Memory Hub 的抽取/实体归并审核系统。
+正文涉及“审核其他系统实体”时，preview 可能把被审核对象错抽成审核系统本身，继而将
+`_normalize_extraction`、preview/novelty 改进等 Memory Hub 事实挂到 `ai-review`。
+这是实体语义/归属错误，不是名称变体；已有/同名 canonical 不能证明归属正确，
+须结合正文主题、实体摘要及边的实际属主核对，不能直接按别名合并。
+
+## novelty 候选可见范围
+
+**novelty 候选的可见范围**：比对候选 = 已入图谱记忆 + 严格更早的同队列在途条目（最多
+2 个槽位，service.py `_memory_evolution_candidates`）——同批**晚到**的重复仍互不可见，同一事项
+的 worker 侧 + 编排侧两个会话可能都被判 novel。判了 novel 不代表
+队列内无重复；扫完 packet 后需在同批条目间横向比对 project/正文关键词，重复的二选一
+（通常拒预览更差的那份，拿不准就留队列升级）。
+但「二选一」只适用同组/同 scope：跨组副本（如 worker 侧落 admin_sun、编排侧落 obsidianvault）
+各自索引进不同图谱，不构成同图重复；各侧正文有独有内容（编排账单、竞态根因等）时双侧均可批
+（实证：01a12539/01a1253b、01a124f8/01a124f9 双侧批准并 indexed）。
+
+## 已有实体高频出现
+
+「preview 高频出现图谱已有实体、看似无增量」是机制性噪音而非数据 bug（2026-09-06 线上取证：
+Top10 高频实体 100% 已在图谱）。根因四叠加：① preview 盲抽——LLM 只看 distilled_content，无图谱
+上下文（service.py:2021-2054）；② detail/UI 无 per-entity 存在性标注（store.py:1145-1204）；
+③ novelty 是事实级判定，不查实体增量；④ curated 批准无存在性检查，实体清单渲染成自然语言 episode，
+合并交给 Graphiti 写入侧。审核含义：实体已存在 ≠ 图谱会产生重复，**不要仅因实体眼熟就判 duplicate
+或 reject**；老实体可能是新边/新事实的合法端点。另：`_normalize_extraction` 仅 str.strip()（无
+NFKC/casefold），线上已出现 `Memory Hub`/`memory-hub` 双节点——外科清理改名时优先对齐图谱 canonical
+写法。已否决的方向（勿再提）：全实体名单注入 prompt（token 膨胀+注入风险）、「0 新实体+0 新边」硬判
+duplicate（误杀）。完整排查：`.claude/plans/MemoryHub抽取审核重复实体排查.md`。

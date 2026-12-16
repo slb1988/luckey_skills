@@ -1702,6 +1702,36 @@ class MemoryHookTest(unittest.TestCase):
         self.assertEqual(strip_skill_wrapper("普通消息"), "普通消息")
         self.assertEqual(strip_skill_wrapper('<skill name="x">只有模板</skill>'), "")
 
+    def test_strip_claude_skill_body_uses_arguments_or_placeholder(self):
+        body = (
+            "Base directory for this skill: D:\\Github\\Vault\\.claude\\skills\\angelscript-sync\n\n"
+            "# AngelScript 双向增量同步\n一次任务只执行一个方向。\n"
+        )
+        self.assertEqual(strip_skill_wrapper(body), "[调用技能 angelscript-sync]")
+        self.assertEqual(
+            strip_skill_wrapper(body + "\nARGUMENTS: maindev → unrealengine-angelscript"),
+            "maindev → unrealengine-angelscript",
+        )
+        self.assertEqual(
+            strip_skill_wrapper("Base directory for this skill: /x/.claude/skills/demo/\n# Demo"),
+            "[调用技能 demo]",
+        )
+        # 正文中途提到这句话的普通消息不受影响。
+        normal = "为什么首个目标里出现 Base directory for this skill: 这行？"
+        self.assertEqual(strip_skill_wrapper(normal), normal)
+
+    def test_session_user_texts_skips_claude_skill_body_as_first_goal(self):
+        pairs = [
+            ("user", "Base directory for this skill: /x/.claude/skills/memory-review\n\n# 审核\n规则一"),
+            ("assistant", "开始扫描"),
+            ("user", "只处理 duplicate"),
+            ("assistant", "已处理"),
+        ]
+        _texts, first_user, last_user, _result = session_user_texts(pairs)
+        self.assertEqual(first_user, "[调用技能 memory-review]")
+        self.assertNotIn("规则一", first_user)
+        self.assertEqual(last_user, "只处理 duplicate")
+
     def test_is_noise_user_text_cmd_caret_escaped_wrapper(self):
         # 自动化任务 prompt 经 cmd 传入后 `<!--` 被转义为 `^<^!--`，还原后仍应判噪声。
         escaped = "^<^!-- memory-hub:no-recall --^> 执行 PL 每日代码变更日报 workflow"

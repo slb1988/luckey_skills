@@ -487,8 +487,29 @@ def strip_skill_wrapper(text: str) -> str:
     甚至只剩模板，真实问题完全丢失）。
     """
     if "<skill" not in text:
-        return text.strip()
-    return SKILL_BLOCK_RE.sub("\n", text).strip()
+        return strip_claude_skill_body(text.strip())
+    return strip_claude_skill_body(SKILL_BLOCK_RE.sub("\n", text).strip())
+
+
+CLAUDE_SKILL_BODY_RE = re.compile(r"^\s*Base directory for this skill:\s*(\S+)")
+CLAUDE_SKILL_ARGS_RE = re.compile(r"(?:^|\n)ARGUMENTS:[ \t]*(.+?)\s*\Z", re.DOTALL)
+
+
+def strip_claude_skill_body(text: str) -> str:
+    """Claude Code 把整份 SKILL.md 作为一条用户消息注入（以 Base directory 开头）。
+
+    它不是用户诉求：有 ARGUMENTS 时取参数作为真实输入，否则留「[调用技能 名称]」占位，
+    避免技能规则被当成首个用户目标蒸馏入库（2026-12 取证：61 条已批准记忆受影响），
+    也不让只调用技能的会话因用户消息为空被判为无意义。
+    """
+    match = CLAUDE_SKILL_BODY_RE.match(text)
+    if not match:
+        return text
+    args = CLAUDE_SKILL_ARGS_RE.search(text)
+    if args and args.group(1).strip():
+        return args.group(1).strip()
+    name = re.split(r"[\\/]", match.group(1).rstrip("\\/"))[-1]
+    return "[调用技能 %s]" % name
 
 
 def head_tail_sample(seq: List[str], head: int = 4, tail: int = 4) -> List[str]:

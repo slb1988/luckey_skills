@@ -64,8 +64,10 @@ Windows 上 scan/drive 静默卡死（进程活着、0 TCP、无日志）的已�
 2. **错误归属实体**：worker 会话开头的 Orca 派发模板可能让 LLM 把 `orca` 抽成项目实体并
    让别的项目规则 `PART_OF orca`——这类实体用 remove 删掉（级联清边），不要带病批准。
    同理注意把"评审对象项目"和"执行工具"张冠李戴的归属边。
-3. **短暂状态 vs 长期知识**：session_summary 默认是蒸馏后的长期知识（关卡 1 已过滤），
-   但如果某条正文几乎全是"CL xxxx 待提交"这类短期状态，考虑 reject。
+3. **一次性内容 vs 长期知识**：关卡 1 放行不等于有长期价值。计划/提案类边一律移除（scan 标
+   `proposal_edge`，与服务端预检同口径）；清理后正文只剩短期状态、未采纳建议、一次性事件复盘、
+   注入的 SKILL.md 或已写入规则文件的过时内容时，带依据 reject，拿不准留队列。判据见
+   [一次性内容](references/preview-quality-patterns.md#一次性内容)。
 4. **同 session 多版本**：同一 session 多次更新会产生多条待审记忆，内容常有重叠。
    novelty 演进分析（SUPERSEDES/CONFIRMS/REFINES）已让它们彼此可见，判了
    novel/evolution 的通常都可批；不必因为"看着像"就拒其中一条——去重是演进链的事。
@@ -80,11 +82,7 @@ Windows 上 scan/drive 静默卡死（进程活着、0 TCP、无日志）的已�
    `ambiguous` 实体的 `llm_verdict`（map/new/uncertain + 置信度）只是建议，拿不准不要强行归并。
    空预览（0 实体 0 边）有 badge；正文有实质价值时仍可 approve `original`。
 
-`ai-review` 在 pyautomation/TeamCity 语境指代码评审服务，不是 Memory Hub 的抽取/实体归并审核系统。
-正文涉及“审核其他系统实体”时，preview 可能把被审核对象错抽成审核系统本身，继而将
-`_normalize_extraction`、preview/novelty 改进等 Memory Hub 事实挂到 `ai-review`。
-这是实体语义/归属错误，不是名称变体；已有/同名 canonical 不能证明归属正确，
-须结合正文主题、实体摘要及边的实际属主核对，不能直接按别名合并。
+`ai-review` 与审核系统本身的归属混淆见[预览质量模式](references/preview-quality-patterns.md#ai-review-归属混淆)。
 
 **安全红线（不可自动逾越）**：
 - novelty `admission=duplicate` 或分析 `failed` → **升级人工**，不要自动 approve（服务端也
@@ -173,16 +171,8 @@ scan 保留服务端 token、状态、attempts、memory/session/group 等元数�
 
 ## 常见预览质量模式
 
-自环、模板污染、错误归属、同批演进与名称变体的处置表见 [预览质量模式](references/preview-quality-patterns.md)。
-
-**novelty 候选的可见范围**：比对候选 = 已入图谱记忆 + 严格更早的同队列在途条目（最多
-2 个槽位，service.py `_memory_evolution_candidates`）——同批**晚到**的重复仍互不可见，同一事项
-的 worker 侧 + 编排侧两个会话可能都被判 novel。判了 novel 不代表
-队列内无重复；扫完 packet 后需在同批条目间横向比对 project/正文关键词，重复的二选一
-（通常拒预览更差的那份，拿不准就留队列升级）。
-但「二选一」只适用同组/同 scope：跨组副本（如 worker 侧落 admin_sun、编排侧落 obsidianvault）
-各自索引进不同图谱，不构成同图重复；各侧正文有独有内容（编排账单、竞态根因等）时双侧均可批
-（实证：01a12539/01a1253b、01a124f8/01a124f9 双侧批准并 indexed）。
+自环、模板污染、错误归属、同批演进、名称变体、一次性内容、novelty 候选可见范围（同批横向去重与
+跨组副本）及已有实体高频出现的处置见 [预览质量模式](references/preview-quality-patterns.md)。
 
 错 scope 搬迁按**物理 group**核对副本，检索 family 命中不是搬迁完成证据；
 已 indexed 记忆失效后的 episode 与关系 provenance 验收，见
@@ -191,17 +181,7 @@ scan 保留服务端 token、状态、attempts、memory/session/group 等元数�
 scan packet 不含 novelty 比对的候选明细，`duplicate` 的「已被覆盖」声明无法从 packet 内核验。
 对判 duplicate 的条目升级建议 reject 前，先用 memory_search 只读独立验证覆盖声明是否属实
 （reject 终态不可逆，核验是升级人工前的必要尽调）；验证不属实或拿不准则留队列升级，
-不凭 packet 内信息直接批准或拒绝。
-
-「preview 高频出现图谱已有实体、看似无增量」是机制性噪音而非数据 bug（2026-09-06 线上取证：
-Top10 高频实体 100% 已在图谱）。根因四叠加：① preview 盲抽——LLM 只看 distilled_content，无图谱
-上下文（service.py:2021-2054）；② detail/UI 无 per-entity 存在性标注（store.py:1145-1204）；
-③ novelty 是事实级判定，不查实体增量；④ curated 批准无存在性检查，实体清单渲染成自然语言 episode，
-合并交给 Graphiti 写入侧。审核含义：实体已存在 ≠ 图谱会产生重复，**不要仅因实体眼熟就判 duplicate
-或 reject**；老实体可能是新边/新事实的合法端点。另：`_normalize_extraction` 仅 str.strip()（无
-NFKC/casefold），线上已出现 `Memory Hub`/`memory-hub` 双节点——外科清理改名时优先对齐图谱 canonical
-写法。已否决的方向（勿再提）：全实体名单注入 prompt（token 膨胀+注入风险）、「0 新实体+0 新边」硬判
-duplicate（误杀）。完整排查：`.claude/plans/MemoryHub抽取审核重复实体排查.md`。
+不凭 packet 内信息直接批准或拒绝。实体眼熟不是 duplicate/reject 理由（机制性噪音）。
 
 ## 服务端接口速查（dashboard BFF 代理，前缀 `/api/v1`）
 

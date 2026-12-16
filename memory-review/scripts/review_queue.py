@@ -49,6 +49,24 @@ SENSITIVE_PATTERNS = [
     (re.compile(r"Bearer\s+[A-Za-z0-9_\-.]{20,}"), "Bearer token"),
 ]
 
+# 计划/提案类关系名（与服务端 service._PROPOSAL_EDGE_NAME 同口径）
+PROPOSAL_EDGE_RE = re.compile(
+    r"^(?:PROPOS|SUGGEST|RECOMMEND|CONSIDER|PLANS?_|PLANNED_|INTENDS?_)", re.IGNORECASE
+)
+
+# 一次性内容线索（2026-12 历史决策取证）：命中只提示 agent 逐条判断，
+# 正文实质确实只剩这类内容时才带依据 reject，否则清理后照常批准。
+ONE_OFF_CUES = [
+    ("skill_template", re.compile(r"Base directory for this skill:"),
+     "正文含注入的 SKILL.md：技能规则以技能文件为准，判断是否只剩模板而无本次会话成果"),
+    ("unadopted_proposal",
+     re.compile(r"(?:尚未|还没有?)(?:修改|改动|实施|落地|写入)任何|"
+                r"(?:建议|提议)[^。\n]{0,80}(?:尚未|未采纳|待确认|待拍板|待决策)"),
+     "正文含未采纳的建议/计划：判断长期价值是否全依赖它；规则若已写入文件，以文件为准"),
+    ("incident_retro", re.compile(r"跑偏|擅自|偏航|复盘了完整对话"),
+     "疑似一次性事件复盘：只有已落地的规则/修复才有价值，事件经过本身不入图"),
+]
+
 
 # ---------------------------------------------------------------- HTTP 层
 
@@ -169,6 +187,20 @@ def check_item(detail: dict) -> list[dict]:
         flags.append({"check": "trivial_content", "severity": "escalate",
                       "detail": f"正文仅 {len(content.strip())} 字符，信息量存疑"})
 
+    # 6) 计划/提案类边：意向会过时，与服务端 auto-review 预检同口径确定性移除
+    for e in edges:
+        if e.get("source") != e.get("target") and PROPOSAL_EDGE_RE.match(e.get("name") or ""):
+            flags.append({
+                "check": "proposal_edge", "severity": "remove",
+                "detail": f"计划/提案类边 {e.get('source')} -[{e.get('name')}]-> {e.get('target')}",
+                "remove_edge": {"source": e.get("source"), "name": e.get("name"), "target": e.get("target")},
+            })
+
+    # 7) 一次性内容线索：只标出需判断，不自动拒（reject 终态，需正文依据）
+    for check, pattern, detail in ONE_OFF_CUES:
+        if pattern.search(content):
+            flags.append({"check": check, "severity": "escalate", "detail": detail})
+
     return flags
 
 
@@ -184,7 +216,7 @@ def suggest_decision(detail: dict, flags: list[dict]) -> dict:
         # 清掉畸形边后按预览厚度批准
         mode = "original" if any(f["severity"] == "suggest_original" for f in flags) else "curated"
         return {"action": "approve", "auto": True, "content_mode": mode,
-                "removals": removals, "reasons": ["清除自环边后批准"]}
+                "removals": removals, "reasons": ["清除自环/计划类边后批准"]}
     if any(f["severity"] == "suggest_original" for f in flags):
         return {"action": "approve", "auto": True, "content_mode": "original",
                 "removals": [], "reasons": ["预览过薄，按原蒸馏文批准"]}

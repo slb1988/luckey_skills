@@ -145,6 +145,34 @@ class ReviewQueueTests(unittest.TestCase):
         second["proposed"]["entity_resolution"] = {"resolution_status": "ok"}
         self.assertEqual(self.run_scan(first)[0]["snapshot_token"], self.run_scan(second)[0]["snapshot_token"])
 
+    def test_proposal_edges_are_removed_like_server_precheck(self):
+        item = detail()
+        item["proposed"]["edges"] += [
+            {"source": "rule-a", "name": "PLANS_TO_IMPLEMENT", "target": "project-a", "fact": "计划"},
+            {"source": "rule-a", "name": "PROPOSED_FOR", "target": "project-a", "fact": "助手建议"},
+        ]
+        flags = review.check_item(item)
+        removed = [f["remove_edge"]["name"] for f in flags if f["check"] == "proposal_edge"]
+        self.assertEqual(removed, ["PLANS_TO_IMPLEMENT", "PROPOSED_FOR"])
+        suggestion = review.suggest_decision(item, flags)
+        self.assertEqual(suggestion["action"], "approve")
+        self.assertEqual({r["name"] for r in suggestion["removals"]}, {"PLANS_TO_IMPLEMENT", "PROPOSED_FOR"})
+
+    def test_one_off_cues_require_judgement_not_auto_approval(self):
+        cases = {
+            "skill_template": "首个用户目标：Base directory for this skill: /x/skills/demo\n# Demo 规则",
+            "unadopted_proposal": "会话结果：建议增加任务目标锁定规则。目前仅完成复盘，尚未修改任何规则文件。",
+            "incident_retro": "会话结果：复盘了完整对话，这次主要是我擅自切换了任务目标。",
+        }
+        for check, text in cases.items():
+            item = detail()
+            item["distilled_content"] = text + " 补足长度的正文内容。" * 6
+            flags = review.check_item(item)
+            self.assertIn(check, {f["check"] for f in flags}, check)
+            self.assertFalse(review.suggest_decision(item, flags)["auto"], check)
+        self.assertFalse({"skill_template", "unadopted_proposal", "incident_retro"}
+                         & {f["check"] for f in review.check_item(detail())})
+
     def test_preview_pending_is_not_an_auto_approval(self):
         item = detail()
         item["status"] = "preview_pending"
