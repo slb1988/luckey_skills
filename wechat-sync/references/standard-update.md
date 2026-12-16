@@ -16,6 +16,7 @@ SYNC="${SKILL:?请先指定 wechat-sync 技能的绝对目录}/scripts/image_v2_
   - `stage: complete`：直接开始新一轮。
   - `stage: blocked`：其中的 `reason` 不说明原因。`sync_all` 的每个 `require` 失败都抛 `FullRequired('reconcile_required: …')`，消息超过 160 字符时 `safe_error` 只保留类名，所以 `reason: FullRequired` 只表示“某项检查失败”。要看 blocked 前最后一个阶段的 `rc`，以及同目录下 `<该阶段>.log` 的结尾：`rc=-2` 且日志结尾是 `KeyboardInterrupt`，说明是手动中断，不是被保护规则拒绝，直接开新一轮即可。被中断的 media publish 会由下一轮的 `resume_media` 按同一 plan 自动续跑；被中断的 media plan 没有写任何东西。
   - `stop.request` 残留的处理见 local-media-sync“已遇到并修复的边界”一节。
+  - preflight 刚过就 blocked、没有 `collector_started`，且最近重启过（`sysctl -n kern.boottime`）：多半是微信卷换了设备号，导致来源换代。按 [fast 同步操作](fast-sync-operations.md#重启后来源换代latest-source-generation-changed) 诊断，再执行 `regenerate.py`，之后重跑本流程。
 - 不另外运行 `status`、全库 hash、副本演练或全媒体扫描。
 
 ## 1. 启动同步（一次后台命令）

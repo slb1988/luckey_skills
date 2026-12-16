@@ -160,6 +160,49 @@ class LatestTests(unittest.TestCase):
         self.assertEqual(self.store.execute('select count(*) from messages').fetchone()[0], 0)
         self.assertEqual(self.store.execute('select count(*) from changes').fetchone()[0], 0)
 
+    def test_identityless_row_skipped_not_blocking(self):
+        latest.identity_only(self.engine)
+        self.insert([1])
+        with self.native:
+            self.native.execute(f'INSERT INTO "{self.table}" VALUES(2,0,10000,1,100,?)', ('local notice',))
+        self.assertEqual(self.read(), (1, False))
+        self.assertEqual(self.read(), (0, False))  # re-offered every poll, still skipped
+        with self.native:
+            self.native.execute(f'UPDATE "{self.table}" SET server_id=99 WHERE local_id=2')
+        self.assertEqual(self.read(), (1, False))  # id assigned while still newest: captured
+        with self.native:
+            self.native.execute(f'INSERT INTO "{self.table}" VALUES(3,0,10000,1,100,?)', ('local notice',))
+        self.insert([4])
+        self.assertEqual(self.read(), (1, False))
+        self.assertEqual([r[0] for r in self.store.execute('select local_id from messages order by 1')], [1, 2, 4])
+
+    def test_previous_same_file_generation_is_the_cursor(self):
+        self.insert([1, 2, 3])
+        self.read()  # captured under generation 'g'
+        self.source.generation = 'h'
+        self.enterContext(patch.object(latest, 'fingerprint', return_value='h'))
+        self.engine.latest_previous = {'shard': ('g',)}
+        self.insert([4])
+        with self.native:
+            self.native.execute(f'UPDATE "{self.table}" SET message_content=? WHERE local_id=2', ('edited',))
+        self.assertEqual(self.read(), (2, False))  # new row 4 and the revised row 2; 1 and 3 not re-read
+        self.assertEqual(sorted(tuple(r) for r in self.store.execute(
+            "select local_id,content from messages where generation='h'")), [(2, 'edited'), (4, '4')])
+        self.engine.latest_previous = {}
+        self.assertEqual(self.read(), (0, False))  # cursor now comes from 'h' itself (local_id 4)
+
+    def test_same_file_proof(self):
+        import hashlib, tempfile
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(b'SALT-0123456789ABCDEF-rest'); f.flush()
+            st = Path(f.name).stat()
+            gen = lambda dev, ino=st.st_ino, header=b'SALT-0123456789A': hashlib.sha256(
+                f'{dev}:{ino}:'.encode() + header).hexdigest()
+            self.assertTrue(latest.same_file(Path(f.name), gen(0x100000d)))
+            self.assertTrue(latest.same_file(Path(f.name), gen(st.st_dev)))
+            self.assertFalse(latest.same_file(Path(f.name), gen(0x100000d, ino=st.st_ino + 1)))
+            self.assertFalse(latest.same_file(Path(f.name), gen(0x100000d, header=b'OTHER-SALT-01234')))
+
     def test_scope_refused_before_read(self):
         self.source.conversations[self.table] = 'gh_not_allowed'
         with self.assertRaisesRegex(ValueError, 'latest table scope'):

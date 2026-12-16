@@ -14,8 +14,19 @@
 
 - checkpoint 在 `initialize_baseline` 时记录源库与目标库的 `[st_dev, st_ino]`；`publish_delta` 每次开始逐字节比对且**只读不写**：成功提交只更新 source/last/anchor/page_round，无事件时提前返回，两条路径都不刷新 inode。因此任何系统重启或 Data 卷重挂载（st_dev 变、st_ino 不变）都会让下一次消息发布报 `target/source inode drift`，且 noop 发布不能自愈。
 - 良性漂移的诊断组合：两库 st_ino 与 checkpoint 一致、卷 UUID 不变（`diskutil info`）、`kern.boottime` 显示新近启动、witness 账本首尾衔接。若 st_ino 变了则是文件被替换，必须停写排查，不能按良性处理。
-- 现行已发布代码**没有重挂基线的维护通道**：`--mode full` 被 `legacy_guard` 拒绝（fast 生命周期激活），删 marker/重置 receipt 均禁止；需按 witnessed upgrade 补维护入口。补齐前，重启后的消息发布会一直拒绝，应作为已知开放项交接，不要尝试自动降级。
+- 维护通道是正式目录 `fast_maintenance.py reattach`：在同一独占会话内核验后，以见证回执重挂 checkpoint 的 inode；inode 已一致时为 no-op（`already_current`）。`--mode full` 仍被 `legacy_guard` 拒绝，删 marker/重置 receipt 仍禁止。
 - 媒体发布通道（`media_lifecycle.assert_current`）不校验 inode，只核对 source state、schema digest 与 media token；重启后媒体 plan/publish/verify 及网页读取均不受影响。
+
+## 重启后来源换代：latest source generation changed
+
+- 微信分片的 generation 是 `sha256(st_dev:st_ino:前16字节)`。重启可能让微信所在卷换设备号（2026-12-16 实例：16777229→16777234），15 个分片同时“换代”，`sync_all` 在 preflight 后 blocked。`reason: FullRequired` 不含原因；用 `latest_messages.check_files` 的逐分片比对可复现，看到 `latest source generation changed` 即属此类。
+- 诊断：逐分片用当前 inode 与文件头、在设备号范围内重算旧 generation。全部命中且只有 st_dev 不同，就是良性换代；任一分片 inode 或文件头变了，说明库被重建，停写排查，不走下面的流程。
+- 处理：先 `fast_maintenance.py reattach`（Data 卷 inode，通常 no-op），再运行技能内 `scripts/image_v2_sync/regenerate.py`。它会逐分片证明是同一文件，只在采集库 sources 登记新 generation、不读消息行（普通见证事务），然后调用钉住的 `fast_maintenance.py reattach-generation`。后者以 `(conversation, server_id)` 做全量只读对账，有任何冲突就拒绝；通过后推进 checkpoint。此时新 generation 几乎为空，所以对账要在重读之前做：跨分片重复的 `(conversation, server_id)` 会让对账拒绝。
+- 然后运行 `regenerate.py --rescan`（默认每 10 分钟一段）。它交替“发布 → preflight → 用原引擎 `read_batch` 按各表 checkpoint 游标逐表读到底”，在新 generation 下重读全部在范围内的表。2026-12-16 实测约 325 行/秒，180 万行约 1.5 小时；中断后重跑会从游标续读。**必须重读**：媒体 plan 和 `check_conversation` 只在当前 generation 里查来源行。不重读时，媒体 `identity: semantic identity missing/ambiguous` 从约 2.4 千涨到 8.5 万，check-data 的 `source_live` 变成 0，检查失去意义。
+- 重读完成前，latest 对新 generation 中还没有行的表，沿用已证明同一文件的旧 generation 尾部作游标，不漏新消息；已发布的行始终保留。全部完成后照常运行 `sync_all`。
+- **重读完成前不要运行带媒体的 `sync_all`**（需要时可用 `--media-scope none`）。2026-12-16 这样做过一次：media_watch 把约 8.5 万条已关联的媒体记成 identity 缺口。重读之后，这些条目虽已无问题，却没有 outbox `mapping_committed` 回执来证明“补回”，于是卡成 `unverified`（29,505 条），未解决总数从 9.8 万虚增到 14.3 万。`state.json` 按规定不能手改，这部分虚增只能如实报告；它让删除保持 blocked，偏向安全一侧。
+- 不要用 `--include-history` 或 `--max-polls` 让原 worker 来换代。原 worker 会从头重读每张表，遇到无 server_id 的行时整批违反行契约（`message identity/tombstone`），worker 只报 `后台异常：FullRequired`，并留下悬空 PREPARE。悬空 PREPARE 用正式目录 `production_deploy.py recover` 做回执补全（不重放业务）；数据库已回滚时补 ABORT。
+- 无 server_id 的行（如 local_type 10000 的本地系统提示）无法按 `(conversation, server_id)` 归档。latest 采集会跳过这类行，不再因此拒绝整批；钉住的 worker 引擎未改，history 模式仍会被它挡住。
 
 ## 会话范围与进度
 

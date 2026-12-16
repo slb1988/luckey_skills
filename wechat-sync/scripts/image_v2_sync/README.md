@@ -12,7 +12,8 @@
 | `test_export_published.py` / `test_export_collections.py` / `test_export_page.cjs` | 合成档案、备份、只读适配器及断网 Chrome 测试 |
 | `media_watch.py` | 同步后自动登记缺件、缩略图和原画风险，按任务与回执核验补回；`sync_all.py --watch-only` 只盘点，不采集或补文件 |
 | `test_media_watch.py` | 离线测试迟到文件、跨会话隔离、错误映射、失败留单和无消息更新时的重试 |
-| `latest_messages.py` | 用原采集器的受管事务按各表已提交的尾部增量读取，不推进历史游标 |
+| `latest_messages.py` | 用原采集器的受管事务按各表已提交的尾部增量读取，不推进历史游标；跳过无 server_id 的行；良性换代后沿用同一文件旧 generation 的尾部作游标 |
+| `regenerate.py` | 重启导致的良性来源换代：证明同一文件 → 只登记新 generation → 调用钉住的 `reattach-generation` |
 | `test_sync_all.py` | 模拟采集器和时钟，验证追平、显式分段、停滞和停写校验 |
 | `image_v2_sync.py` | 生产媒体模块的源码，覆盖图片/大图（V2 内存解密）、附件、语音和视频。生产执行的是 `/Volumes/Data/wechat-sync/` 下的钉住副本 |
 | `release.py` | 把这里的模块用 witnessed upgrade 发布到生产（format 5，只允许这一个文件变化） |
