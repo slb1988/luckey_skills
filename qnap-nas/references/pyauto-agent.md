@@ -13,7 +13,7 @@ QTS 上**没有 systemd user session**，`pyauto-computer service install` 那�
 ## 恢复步骤
 
 ```bash
-ssh admin@10.77.77.6   # 或 slb1988@（本机 key 未授权，需要密码）
+ssh -i ~/.ssh/nas_ed25519 slb1988@10.77.77.6   # 本机 key 免密，agent 即以 slb1988 运行
 
 source ~/.profile                              # 加载 PYAUTO_PLATFORM_URL
 ~/.local/bin/pyauto-computer agent start nas   # 拉起 agent

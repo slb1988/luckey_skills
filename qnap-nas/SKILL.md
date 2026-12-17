@@ -1,6 +1,6 @@
 ---
 name: qnap-nas
-description: QNAP NAS 综合运维工具。当用户提到 QNAP 命令行、NAS 工具、HybridMount/CacheMount 挂载云存储、HBS3/HybridBackup 备份同步、NAS 磁盘管理、缓存策略、云网关 CLI、云备份 CLI、NAS 上的命令行工具、远程挂载管理、文件型云网关、天翼云盘/189网盘同步 时触发。即使用户只是说"HybridMount 命令行"、"HBS3 CLI"、"hbs3-rr3c"、"CacheMount 怎么用"、"NAS 上怎么看缓存"、"天翼云盘备份到 NAS" 也应触发。
+description: QNAP NAS 综合运维工具。当用户提到 QNAP 命令行、ssh 到 NAS、登录 NAS、在 NAS 上执行命令、NAS 工具、HybridMount/CacheMount 挂载云存储、HBS3/HybridBackup 备份同步、NAS 磁盘管理、缓存策略、云网关 CLI、云备份 CLI、NAS 上的命令行工具、远程挂载管理、文件型云网关、天翼云盘/189网盘同步 时触发。即使用户只是说"HybridMount 命令行"、"HBS3 CLI"、"hbs3-rr3c"、"CacheMount 怎么用"、"NAS 上怎么看缓存"、"天翼云盘备份到 NAS" 也应触发。
 ---
 
 # QNAP NAS 综合运维
@@ -12,11 +12,11 @@ description: QNAP NAS 综合运维工具。当用户提到 QNAP 命令行、NAS 
 - **内存占用地图（2026-09-04 实测稳态）**: MemAvailable ~2.0GB + swap 用 2.7GB/30GB 即为常态基线，不算异常。Top 占用归属：Neo4j（memory-center 容器）~930MB ＞ MariaDB（MultimediaConsole QPKG）~590MB ＞ Qsirch OpenSearch ~320MB ＞ dashboard_backend ~185MB；memory-center 三容器合计 ~1.16GB，是 NAS 上最重的自有部署。注意 Qsirch 主进程实测仅 ~320M，瘦身收益按此量级校准预期。
 - **CPU 占用地图（2026-09-07 实测）**: 4 核 J4125 常态 load 11~15 而瞬时 CPU 仅 ~36% 忙——高 load + 低瞬时 CPU 是 1900+ 线程低水平轮转 + 内存压力的典型签名，不等于有单点失控进程，排查先看开机以来平均 CPU 而非瞬时值。慢性大头：`hal_daemon` 开机均 ~8%（QNAP 硬件抽象守护，硬盘/传感器轮询空转），缓解：`/etc/init.d/hal_daemon.sh restart`（init 会拉起）；Qsirch `fs_listener` 累计 CPU 全机第一（≈8.7h）且拖着 OpenSearch java，App Center 停 Qsirch 可同时省 CPU 和内存；dockerd + container-station 合计常态 5~10% 属正常开销。
 - **网络身份（2026-09-04 实测更新）**: LAN `192.168.50.2/24`（qvs0 虚拟交换机，DHCP 来自 192.168.50.1，eth0 DOWN），WireGuard `10.77.77.6` 为兜底通道。**旧资料中的 `192.168.2.13` 不再是 NAS**——那是同网段另一台服务器（TeamCity :8111 / nginx :80，其 :1666 也有服务）；NAS 的 Perforce 现为 `192.168.50.2:1666`。工作站（192.168.2.x）到 192.168.50.x 跨网段路由可通。注意 NAS 网口是 DHCP，有换号风险，WG 地址永远可靠。
+- **SSH 登录（2026-12-17 起，优先此方式）**: 在 NAS 上操作或用户提到 ssh 时，先用本机 key 免密登录：`ssh -i ~/.ssh/nas_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes slb1988@10.77.77.6 '<命令>'`。slb1988 属 `administrators` 组，家目录 `/share/homes/slb1988`。key 被拒时停下来告诉用户，不要改用密码反复重试（QNAP 会锁账号或封 IP），admin 只在需要 admin 独占权限时请用户授权。sshd 要求家目录不可组写、`.ssh` 为 700、`authorized_keys` 为 600，否则静默忽略公钥。非交互 shell 的 PATH 不含 Entware：git 用 `/opt/bin/git`（或 `PATH=/opt/bin:$PATH`），也没有 `timeout`；BusyBox `ps` 不支持 `-eo`。
 - **SMB**: 服务端正常（smbd 监听 0.0.0.0:445/139，无防火墙/接口绑定限制），但禁 guest（匿名 net use 报 error 64）；工作站无已存凭据时需先配 `cmdkey`/`net use /persistent`。`net view` 报 1702 只是 NetBIOS 浏览被禁，不影响按 UNC 路径直连。
 - **QPKG 路径**: `/share/CACHEDEV1_DATA/.qpkg/`
 - **Shell 环境**: `/bin/sh`（BusyBox，非 bash），需注意兼容性；**无 `nohup`**，后台任务用 `setsid` 替代；（2026-10-23 发现）**`curl` 权限被剥**、执行报 Permission denied，下载与健康检查改用 `python3` 标准库 `urllib`（@nas 派发任务里的 curl 命令同样要替换）
 - **远程 agent 权限模型（2026-09-07 实测）**: pyauto agent 以 `slb1988` 运行；`.system/`、`dbbackup/` 等系统目录属主 `admin:administrators`(755)，agent 无目录写权限**无法删文件**，降级方案：组可写文件 `truncate -s 0` 足额回收空间（空文件条目留待 admin 顺手删）；`-rw-r--r--` 属 admin 独写的文件（如 2022 旧 sql）truncate 也被拒，只能 admin 处理
-- **磁盘空间治理**: 卷拓扑、可清理缓存清单、排查结论 → [references/disk-space.md](references/disk-space.md)
 - **pyauto-computer agent**: NAS 上跑 pyAutomation 受管 agent（名 `nas`，端口 9100），**重启后不自启**（QTS 无 systemd user session），恢复方法 → [references/pyauto-agent.md](references/pyauto-agent.md)
 
 ## HybridMount / CacheMount 命令行
