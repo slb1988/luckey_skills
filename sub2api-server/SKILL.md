@@ -92,6 +92,7 @@ sudo certbot --nginx -d <name>.luckeyhome.site --non-interactive --redirect   # 
 **排障两点**：
 
 - **NAS  nginx 按 Host 头路由**：直接 `curl http://10.77.77.6:<port>/` 会命中 NAS 默认 server，可能返回 502 而后端实际正常；判断后端要用带域名的 `curl https://<name>.luckeyhome.site/` 或加 `-H "Host: ..."`。
+- **证书「已续期但网站仍提示过期」**：本机续期走 `dns-dnspod` 插件（非 `--nginx` installer），certbot 续期后不会自动 reload nginx，新证书躺在磁盘上、nginx 内存里还是旧证书。修复：`sudo systemctl reload nginx`。已在 `/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh` 装好 deploy hook（续期成功自动 reload），复发应不再发生；若 hook 丢失需重建。
 - **certbot 首次可能报 secondary validation timeout**：LE 从多区域回源 80 端口，偶发超时，直接重跑同一命令即可成功。
 
 ## .env 关键项
