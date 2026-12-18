@@ -14,6 +14,7 @@ VPN 子网：`10.77.77.0/24`，服务器 `10.77.77.1`
 | `10.77.77.6` | nas | NAS | QNAP NAS 设备 |
 | `10.77.77.7` | win-builder3 | Windows 电脑 | Windows 构建机 |
 | `10.77.77.8` | kindle | Kindle 电纸书 | Kindle 设备 |
+| `10.77.77.9` | hy-pc-goc | Windows 电脑 | GoC 相关 Windows 电脑 |
 
 ## 约定
 
