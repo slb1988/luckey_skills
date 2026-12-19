@@ -345,6 +345,8 @@ def main():
         return
     require(A.media_scope in ('pending','none') or A.media_scope.startswith('conversation:'),'media scope')
     require(not any((OUT/n).exists() for n in ('stages.jsonl','result.json','publish.log','idempotence.log')),'existing run')
+    # The upstream 0.4.3 background worker no longer calls production_collector_entry.
+    require(collection_mode(A)!='history' or cli.VERSION!='0.4.3','unmanaged history worker refused')
     resumed=resume_media()
     if resumed:stage('media_resumed',evidence=resumed)
     # Results a crashed earlier run collected but never published: publish them first (guarded entry; no-op otherwise).

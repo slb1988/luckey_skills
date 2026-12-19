@@ -16,7 +16,8 @@
 | `regenerate.py` | 重启导致的良性来源换代：证明同一文件 → 只登记新 generation → 调用钉住的 `reattach-generation` |
 | `test_sync_all.py` | 模拟采集器和时钟，验证追平、显式分段、停滞和停写校验 |
 | `image_v2_sync.py` | 生产媒体模块的源码，覆盖图片/大图（V2 内存解密）、附件、语音和视频。生产执行的是 `/Volumes/Data/wechat-sync/` 下的钉住副本 |
-| `release.py` | 把这里的模块用 witnessed upgrade 发布到生产（format 5，只允许这一个文件变化） |
+| `release.py` | 普通媒体升级只允许 `image_v2_sync.py` 变化；独立的 `build-reader` 用于已审核的 [Violoop 读取器升级](../../references/local-media-sync.md#violoop-更新后的依赖漂移)（format 5 → 6） |
+| `test_reader_successor.py` | 用合成目录验证新旧版本、依赖、见证、文件清单和普通媒体升级边界 |
 | `test_image_v2_sync.py` | 合成测试，覆盖接受和拒绝两类用例；改模块后必须跑 |
 | `dry_plan.py` | 对真实数据做只读 plan 演练，只在进程内伪造登记 |
 | `check_conversation.py` | 数据层检查：源 vs 正式库 vs API，并逐个文件校验 HTTP SHA 和解码 |

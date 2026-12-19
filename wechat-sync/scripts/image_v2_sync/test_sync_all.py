@@ -4,6 +4,7 @@ import contextlib
 import sqlite3
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -70,6 +71,22 @@ class CollectionTests(unittest.TestCase):
     def test_changed_stop_waterline_not_reported_caught_up(self):
         with self.assertRaisesRegex(ValueError, "stop poll drift"):
             self.collect([False, False], stopped={"change_sequence": 3, "catching_up": True})
+
+    def test_unmanaged_worker_refused_before_publish_or_start(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        out = root / 'validation' / 'sync-offline-test'
+        out.mkdir(parents=True)
+        for args in (['--include-history'], ['--max-polls', '2']):
+            with patch.multiple(sync, A=sync.ARGS.parse_args(args), ROOT=root, OUT=out, path_ok=Mock(),
+                                cli=Mock(VERSION='0.4.3'), resume_media=Mock(), publish=Mock()), \
+                    contextlib.redirect_stdout(None):
+                with self.assertRaisesRegex(ValueError, 'unmanaged history worker'):
+                    sync.main()
+                sync.resume_media.assert_not_called()
+                sync.publish.assert_not_called()
+                sync.cli.start.assert_not_called()
 
     def test_poll_error_never_counts_as_stable(self):
         with self.assertRaisesRegex(ValueError, "incomplete poll"):

@@ -10,6 +10,10 @@
 4. fast active 后原 update/full 不能绕 guard。`reconcile_required` 不自动切 full、不删除 marker、不重置 receipt；先诊断身份、代际、schema、checkpoint 与事务，再决定经审查且另获许可的全量 reconciliation。
 5. 新增附件独立验收：消息已提交、旧媒体仍在、outbox 已生成，都不证明新附件可用。outbox 只是持久待办，prepare 不是导入；原生音视频的索引/获取/解码/映射/播放中未实现或未授权部分仍未完成，不擅自启用或扩读敏感索引。
 
+## 安装依赖漂移
+
+若 `pending_publish.log` 指向 `installed dependency drift`，按[读取器升级门槛](local-media-sync.md#violoop-更新后的依赖漂移)核对上游更新和发布链。此类拒绝不是 inode 漂移或来源换代，不运行重挂、全量对账或重采来消除代码漂移。
+
 ## inode 漂移：重启/重挂载后的 reconcile_required
 
 - checkpoint 在 `initialize_baseline` 时记录源库与目标库的 `[st_dev, st_ino]`；`publish_delta` 每次开始逐字节比对且**只读不写**：成功提交只更新 source/last/anchor/page_round，无事件时提前返回，两条路径都不刷新 inode。因此任何系统重启或 Data 卷重挂载（st_dev 变、st_ino 不变）都会让下一次消息发布报 `target/source inode drift`，且 noop 发布不能自愈。

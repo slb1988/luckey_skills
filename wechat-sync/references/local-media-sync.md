@@ -22,7 +22,7 @@ PY='/Users/sun/Library/Application Support/violoop/pc/runtime/python/venv/bin/py
   - `pending`：所有待处理的图片、语音、附件、视频任务。
   - `conversation:<id>`：指定会话的全部历史图片、附件、语音和视频。
   - `none`：不处理媒体。
-- `--include-history`：明确要求回补历史才使用，按采集器原有的连续游标追平。只传 `--max-polls N`（N≥2）也选择原采集器，表示显式分段历史，和分段工具 `catch_up.py` 兼容。不要用两轮历史采集冒充最新模式。
+- `--include-history`：仅适用于接入受管事务的后台采集器。Violoop 0.4.3 的后台 worker 未接入，显式历史和分段历史都会在同步前被拒绝，不要改走原生 `start`。兼容版本仅在明确要求回补历史时使用，按采集器原有的连续游标追平。只传 `--max-polls N`（N≥2）也选择原采集器，表示显式分段历史，和分段工具 `catch_up.py` 兼容。不要用两轮历史采集冒充最新模式。
 - `--no-collect`：只发布已有采集结果，不启动采集。
 
 “同步到最新”以本次停写时可识别、在归档范围内的本机消息为准。默认路径在前台使用已登记的 `worker_engine`、原锁和受管事务，不启动常驻采集 API。每个分片、代次、会话表按采集库中已提交的最大 `local_id` 续读；不是全局时间戳，也不取微信此刻的最大 ID 当起点。新表从头读。按正序分批，不能跳到末尾漏掉中间批次。复核尾部只处理已知记录；不改历史 `high_id` / `scan_id`，低 ID 回填及更早修订留给显式历史模式。换代、分片变动和身份异常拒绝，不能只凭新旧库行数相近就抬高游标。
@@ -80,6 +80,20 @@ V2 解密规则：
 - 证明集中在 `prove()`（图片）及 `observe_*`（附件、视频、语音）。publish 在锁内对同一本机文件重跑同一个 `prove()`，要求内容 SHA 和 proof `kind` 都与 plan 一致。所以新增一种证明只需改 `prove()`、模块 docstring 和测试，再走 release；plan 输出的 `adds_by_proof` 会按新 kind 计数。
 - plan、`dry_plan.py` 和 `release.py build` 的 evidence 目录必须直接位于 `validation/` 下，权限不能有 group/other 位（用 `mkdir -m 700` 建）。plan 要求目录里还没有 `plan.json`，build 要求目录为空。每次都新建，不复用旧目录。
 - `message_type` 的低 32 位才是基础类型（49 appmsg、43 视频），高位带子类型，例如文件消息存为 `(6<<32)|49`。判断类型和做统计时都先 `& 0xFFFFFFFF`。
+
+## Violoop 更新后的依赖漂移
+
+`pending_publish_refused` 时先读本轮 `pending_publish.log`。遇到 `installed dependency drift` 不重试发布、不重置账本、不改旧 pins。正式入口依赖 Violoop 安装目录，不是技能仓库中的同名文件。核对安装版本和签名、调用链、消息和游标语义、原始受管写入入口与事务测试。新版兼容性不能由文件名相同或 CLI 能启动推断。
+
+仅针对已审查的 macOS 0.4.3、原 format 5 升到 format 6：在双锁下把正式代码、原发布标记、两份哈希匹配的旧依赖和已审查的新依赖备份到 Data 卷独立私有目录。只备份代码，不复制凭据。备份目录的 `production/`、`pinned/`、`incoming/`、`media-release.json` 及按相对路径记录字节数与 SHA-256 的 `backup.json` 见 `release_support/reader_successor.py`。审核并核验备份后，用固定解释器在 `scripts/image_v2_sync/` 执行：
+
+```sh
+"$PY" -B release.py build-reader --evidence "$E" --backup "$BACKUP" --backup-sha "$REVIEWED_BACKUP_SHA"
+"$PY" -B release.py freeze --evidence "$E"
+"$PY" -B release.py preflight --evidence "$E" --package-sha "$PACKAGE_SHA"
+```
+
+仅在新包内容、实库只读绑定、测试、备份和本次授权均通过后，才可用同一包 `upgrade --user-approved`。升级只变更三份受管适配代码、发布标记及一次见证回执，不改 Violoop 安装目录或 HOME 初始引擎见证。核验结束记录、回执、代码和检查点后再按标准流程同步。后续普通媒体发布仍只允许 `image_v2_sync.py` 变化；再次上游换版需另行审核，不能重放本次过渡。
 
 ## 检查网页是否与源一致
 

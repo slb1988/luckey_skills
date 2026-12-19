@@ -69,6 +69,21 @@ def read_binding(s,t,m,home):
         genesis_pointer=home_blob(home/'media-genesis.json').decode(),
         genesis_receipt=list(m.execute("SELECT * FROM candidate_media_receipts WHERE job='__genesis__'").fetchone()),
         heads={n:Ledger(home/(n+'.ledger')).records()[-1]['sha'] for n in ('collector','publish','media')})
+def check_reader_parent(old,new,raw):
+    require(old['format']==5 and new['format']==6 and old['installed']==RELEASE_INSTALLED,'reader predecessor')
+    require(hashlib.sha256(raw).hexdigest()==READER_PARENT==new['parent_release_sha256']
+            and old['files']==new['before'],'reader parent drift')
+    for n,h in RELEASE_INSTALLED.items():
+        require(current(HERE/(n+'.before'))==h,'unverified old reader: '+n)
+
+def check_reader_binding(old,new,prior,home):
+    if new['format']!=6:return
+    require(old['format'] in (5,6) and new['before']==old['files'],'unknown reader predecessor')
+    expected=dict(old['files'],**{'installed/'+n:h for n,h in old['installed'].items()})
+    release=prior['checkpoint']['media_release']
+    require(release['enabled'] is True and release['pins']==expected,'old checkpoint pin drift')
+    verify_reader_genesis(strict(home_blob(home/'collector.schema.json').decode()),prior['source']['schema'])
+
 def files_state(root,p):
     state={}
     for n,h in p['new']['files'].items():
@@ -97,6 +112,12 @@ def upgrade(root,p,approved,e,recover=False,fault=None,preflight=False):
         require(blob(marker) in (oldraw,newraw),'unknown marker')
         state=files_state(root,p)
         path_preconditions(root,home,e)
+        if p['new']['format']==6:
+            require(hashlib.sha256(oldraw).hexdigest()==p['old_sha']==p['new']['parent_release_sha256'],'reader lineage drift')
+            require(strict(home_blob(home/'lifecycle.json').decode())==strict(blob(root/'runtime/fast-active.json').decode()),'reader lifecycle drift')
+            if p['old']['format']==5:check_reader_parent(p['old'],p['new'],oldraw)
+            check_reader_binding(p['old'],p['new'],p['binding'],home)
+            release_hashes(p['new'],HERE)
         s=ro(deploy.SOURCE);t=ro(deploy.TARGET) if preflight else deploy.writable(deploy.TARGET);m=ro(deploy.MEDIA)
         try:
             s.execute('BEGIN');m.execute('BEGIN');t.create_function('production_publish',0,lambda:1);t.execute('BEGIN' if preflight else 'BEGIN IMMEDIATE')
